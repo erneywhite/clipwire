@@ -932,8 +932,10 @@ impl Service {
                             }
                         }
                         Event::History(items) => {
+                            let (now, keep) = (now_ms(), KEEP_MS.load(Ordering::Relaxed));
                             let entries: Vec<Entry> = items
                                 .into_iter()
+                                .filter(|item| !expired(item.created_at_ms, now, keep))
                                 .map(|item| Entry {
                                     id: item.id,
                                     origin: item.origin,
@@ -1466,6 +1468,21 @@ pub fn set_send_kinds(bits: u8) {
     SEND_KINDS.store(bits, Ordering::Relaxed);
 }
 
+/// Срок хранения истории в мс, меняется без перезапуска.
+static KEEP_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(i64::MAX);
+
+/// Задать срок хранения истории: пришедшее из группы старше него не
+/// записывается.
+pub fn set_retention(r: crate::settings::Retention) {
+    KEEP_MS.store(r.max_age_ms().unwrap_or(i64::MAX), Ordering::Relaxed);
+}
+
+/// Старше срока хранения: ближайшая чистка (`History::prune`) это удалит, а
+/// сервер на следующем входе пришлёт снова.
+fn expired(created_ms: u64, now: i64, keep_ms: i64) -> bool {
+    (created_ms as i64) < now.saturating_sub(keep_ms)
+}
+
 fn send_kinds() -> u8 {
     SEND_KINDS.load(Ordering::Relaxed)
 }
@@ -1851,6 +1868,24 @@ mod tests {
         match p.content {
             Content::Files(f) => f,
             other => panic!("ждали файлы, пришло {other:?}"),
+        }
+    }
+
+    /// Граница та же, что у чистки: что она оставит, то и записывается.
+    #[test]
+    fn expired_items_match_prune() {
+        use crate::settings::Retention;
+        let now = 100 * 86_400_000;
+        for r in [Retention::Day, Retention::Month, Retention::Forever] {
+            let keep = r.max_age_ms().unwrap_or(i64::MAX);
+            for age in [0, 86_400_000, 86_400_001, 30 * 86_400_000 + 1] {
+                let mut h = History::in_memory();
+                let mut e = local_entry(DeviceId([1; 32]), "", Content::Text("x".into()));
+                e.seen_ms = now - age;
+                h.merge(e).unwrap();
+                assert_eq!(h.count_expired(r, now).unwrap(), h.prune(r, now).unwrap());
+                assert_eq!(expired((now - age) as u64, now, keep), h.is_empty());
+            }
         }
     }
 

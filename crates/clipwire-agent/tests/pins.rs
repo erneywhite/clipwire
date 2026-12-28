@@ -592,6 +592,15 @@ async fn quota_refusal_is_reported() -> Result<()> {
         "здесь закреплено"
     );
     assert_eq!(a.pins.read(|b| b.live_count()), 1);
+    // Подпись такому закрепу: группа о нём не знает, и снимать его незачем.
+    a.mem.set(&h2, true, "важное");
+    a.pins.set_note(h2, "важное");
+    a.synced().await?;
+    while let Ok(Some(e)) = tokio::time::timeout(Duration::from_millis(300), a.events.recv()).await
+    {
+        a.note(&e);
+    }
+    assert_eq!(a.mem.state(&h2), Some((true, "важное".into())));
     // Связь жива: снятие проходит.
     a.mem.set(&h1, false, "");
     a.pins.unpin(h1);

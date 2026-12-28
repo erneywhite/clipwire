@@ -470,6 +470,9 @@ impl Engine {
         }
         match desired {
             Desired::Off => {}
+            // Группа о закрепе не знает (отказала по месту, файл не
+            // отправляется): он живёт только здесь, и снимать его некому.
+            Desired::Unpinned if !pins.read(|b| b.known(&hash)) => {}
             Desired::Unpinned => {
                 if self.src(move |s| s.has(&hash)).await == Some(true) {
                     self.emit(Event::Pin(PinApply {

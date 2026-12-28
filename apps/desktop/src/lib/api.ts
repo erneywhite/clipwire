@@ -661,6 +661,8 @@ export const api = {  settings: () => invoke<Settings>('get_settings'),
   /** Del на закрепе. Отказ сервера по квоте приходит событием clipwire://pin-failed (строка). */
   deletePinned: (id: string, mode: PinnedDelete) => invoke<void>('history_delete_pinned', { id, mode }),
   remove: (id: string) => invoke<void>('history_delete', { id }),
+  /** Сколько записей удалится с таким сроком хранения. */
+  historyExpired: (retention: Retention) => invoke<number>('history_expired', { retention }),
   clear: (keepPinned: boolean) => invoke<void>('history_clear', { keepPinned }),
   /** `files` — номера файлов записи, если вставить нужно только часть. */
   paste: (id: string, intoActive?: boolean, plain?: boolean, files?: number[]) =>

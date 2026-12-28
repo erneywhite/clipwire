@@ -652,7 +652,7 @@ Settings open from the tray icon menu (the menu bar on macOS). Tabs:
   or `aplay`); automatic updates; language (English, Русский or as in the system); appearance:
   three themes (Graphite, Paper, Signal), each in light and dark, or follow the system; paste:
   **Paste straight into the active window**, **Paste without formatting** and, on Windows,
-  **Paste clipboard images into File Explorer as files**; history retention, from a day to forever (pinned entries are kept forever).
+  **Paste clipboard images into File Explorer as files**; history retention, from a day to forever (pinned entries are kept forever; if a shorter period would delete anything, Clipwire asks first).
 - **Sync:** the group (create, join, leave) and its fingerprint; **New invite code**: after the
   access token is changed, a device enters a new invite code to the same group without leaving it
   (the field opens by itself when the server refuses the old code; an invite to another group is

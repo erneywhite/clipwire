@@ -678,6 +678,20 @@ pub fn get_settings(state: State<'_, AppState>) -> Settings {
         .clone()
 }
 
+/// Сколько записей уйдёт, если поставить такой срок хранения.
+#[tauri::command(async)]
+pub fn history_expired(
+    app: AppHandle,
+    retention: clipwire_agent::settings::Retention,
+) -> CmdResult<usize> {
+    let state = app.state::<AppState>();
+    let now = clipwire_agent::history::now_ms();
+    clipwire_agent::history::read(&state.history, state.reader.as_ref(), |h| {
+        h.count_expired(retention, now)
+    })
+    .map_err(err)
+}
+
 #[tauri::command]
 pub async fn save_settings(
     window: tauri::WebviewWindow,
@@ -706,6 +720,7 @@ pub async fn save_settings(
     );
     clipwire_agent::clipboard::set_image_as_file(settings.image_as_file);
     clipwire_agent::service::set_send_kinds(settings.send_kinds.bits());
+    clipwire_agent::service::set_retention(settings.retention);
     clipwire_agent::exclusions::set(&settings.exclusion_rules);
     clipwire_agent::exclusions::set_gitignore(settings.use_gitignore);
 

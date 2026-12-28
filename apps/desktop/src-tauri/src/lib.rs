@@ -382,6 +382,7 @@ fn load_state() -> anyhow::Result<AppState> {
     clipwire_agent::i18n::set_language(&settings.language);
     clipwire_agent::clipboard::set_image_as_file(settings.image_as_file);
     clipwire_agent::service::set_send_kinds(settings.send_kinds.bits());
+    clipwire_agent::service::set_retention(settings.retention);
     clipwire_agent::exclusions::set(&settings.exclusion_rules);
     clipwire_agent::exclusions::set_gitignore(settings.use_gitignore);
     // Связка ключей заперта и человек не открыл её (или служба не ответила):
@@ -447,14 +448,21 @@ fn spawn_pruner(app: AppHandle) {
     });
 }
 
+/// Перезапуски идут по одному: два сразу запустили бы два движка, и второй
+/// вытеснил бы первый без остановки.
+static RESTART: std::sync::LazyLock<tauri::async_runtime::Mutex<()>> =
+    std::sync::LazyLock::new(Default::default);
+
 /// Остановить синхронизацию (если идёт) и запустить заново с текущими настройками.
 pub async fn restart_service(app: &AppHandle) -> anyhow::Result<bool> {
+    let _one = RESTART.lock().await;
     stop_service(app).await;
     start_service(app)
 }
 
 /// Перезапуск после входа в группу: локальная история уходит в группу.
 pub async fn restart_service_joined(app: &AppHandle) -> anyhow::Result<bool> {
+    let _one = RESTART.lock().await;
     stop_service(app).await;
     start_service_with(app, true)
 }
@@ -756,6 +764,7 @@ pub fn run() {
             commands::history_delete_pinned,
             commands::history_delete,
             commands::history_clear,
+            commands::history_expired,
             commands::get_settings,
             commands::exclusion_defaults,
             commands::save_settings,

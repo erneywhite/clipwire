@@ -2676,6 +2676,18 @@ impl History {
         Ok(n)
     }
 
+    /// Сколько записей удалит [`History::prune`] с этим сроком.
+    pub fn count_expired(&self, retention: Retention, now: i64) -> Result<usize> {
+        let Some(max) = retention.max_age_ms() else {
+            return Ok(0);
+        };
+        let n: i64 = self
+            .conn
+            .prepare_cached("SELECT COUNT(*) FROM entries WHERE pinned = 0 AND seen_ms < ?1")?
+            .query_row([now.saturating_sub(max)], |r| r.get(0))?;
+        Ok(n as usize)
+    }
+
     /// Убрать из `icons` значки, на которые не ссылается ни одна карточка.
     /// Ключ значка лежит в зашифрованной карточке, поэтому карточки
     /// обходятся целиком; не прочиталось — ничего не удаляется. Возвращает
