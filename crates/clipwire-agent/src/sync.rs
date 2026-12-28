@@ -1880,7 +1880,7 @@ impl Engine {
         if !again.is_empty() {
             tracing::info!(n = again.len(), "повторяю неподтверждённую историю");
         }
-        again.extend(self.backfill.drain(..));
+        again.append(&mut self.backfill);
         self.backfill = again;
         tracing::info!(
             confirmed = self.backfill_confirmed,
