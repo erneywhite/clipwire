@@ -756,6 +756,22 @@ pub static EN: &[(&str, &str)] = &[
         "The server refused the pin: {e}",
     ),
     (
+        "На сервере уже {max} заметок группы, больше нельзя: заметка осталась только здесь",
+        "The group already has {max} notes on the server, the limit: the note stays on this device only",
+    ),
+    (
+        "Заметки заняли всё место на сервере ({mb} МБ): правка осталась только здесь",
+        "Notes have used all their space on the server ({mb} MB): the change stays on this device only",
+    ),
+    (
+        "Заметка больше {kb} КБ: правка осталась только здесь",
+        "The note is larger than {kb} KB: the change stays on this device only",
+    ),
+    (
+        "Сервер не принял заметку: {e}",
+        "The server refused the note: {e}",
+    ),
+    (
         "Запись слишком большая для закрепа группы: закреплена только здесь",
         "The item is too large for a group pin: pinned on this device only",
     ),

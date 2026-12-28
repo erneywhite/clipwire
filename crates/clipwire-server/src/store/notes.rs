@@ -97,8 +97,6 @@ pub enum NoteOutcome {
     NoSpace,
     /// Сверх `max_total_bytes`.
     ServerFull,
-    /// Удаление заметки, которой нет.
-    NoNote,
     /// Ключ группы сменён (или группы нет).
     Rotated,
 }
@@ -106,7 +104,8 @@ pub enum NoteOutcome {
 impl Store {
     /// Записать заметку: сравнение `base_rev`, пределы и запись в одной
     /// транзакции. Удаление и правка, которая не увеличивает занятое,
-    /// проходят и сверх пределов.
+    /// проходят и сверх пределов. Удалённую заметку можно завести сразу:
+    /// так устройства переносят удаления в новую группу при смене ключа.
     pub fn set_note(
         &self,
         group: &GroupId,
@@ -139,9 +138,6 @@ impl Store {
                 return Ok(NoteOutcome::Stale(record_in(&tx, group, &w.note_id)?));
             }
             if current.is_none() {
-                if !w.live {
-                    return Ok(NoteOutcome::NoNote);
-                }
                 let all: i64 = tx.query_row(
                     "SELECT COUNT(*) FROM notes WHERE group_id = ?1",
                     params![g],
@@ -290,7 +286,6 @@ mod tests {
     fn cas_paging_delete_and_purge() {
         let s = store_with(&[7]);
         let g = GroupId([7; 32]);
-        assert_eq!(put(&s, 7, 1, 0, None, Q), NoteOutcome::NoNote);
         assert_eq!(
             put(&s, 7, 1, 0, Some(b"a"), Q),
             NoteOutcome::Accepted { rev: 1 }
@@ -364,6 +359,7 @@ mod tests {
             ..Q
         };
         assert_eq!(put(&s, 7, 2, 0, Some(b"x"), few), NoteOutcome::TooMany);
+        assert_eq!(put(&s, 7, 2, 0, None, few), NoteOutcome::TooMany);
         let small = NoteQuota {
             max_bytes: one,
             ..Q

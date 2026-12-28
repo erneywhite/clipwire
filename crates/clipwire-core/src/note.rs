@@ -146,6 +146,12 @@ impl Note {
         self.deleted == other.deleted && self.lines == other.lines && self.ext == other.ext
     }
 
+    /// Сколько займёт запечатанная заметка (предел — [`MAX_NOTE_BYTES`]).
+    pub fn sealed_len(&self) -> Result<usize, NoteError> {
+        let plain = postcard::to_stdvec(self).map_err(|_| NoteError::Seal)?;
+        Ok(plain.len() + NONCE + TAG)
+    }
+
     fn check(&self) -> Result<(), NoteError> {
         let mut seen = HashSet::with_capacity(self.lines.len());
         if (self.deleted && !self.lines.is_empty()) || !self.lines.iter().all(|l| seen.insert(l.id))

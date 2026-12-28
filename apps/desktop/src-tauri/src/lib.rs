@@ -41,6 +41,8 @@ pub struct AppState {
     /// Второе соединение с историей для долгих чтений (списки с поиском,
     /// проверки файлов): без замка `history`.
     pub reader: Option<clipwire_agent::history::HistoryReader>,
+    /// Заметки: есть и без группы, в группе их синхронизирует сервис.
+    pub notes: Arc<clipwire_agent::notes::Notes>,
     /// Список игнорируемых программ, общий с сервисом: меняется без перезапуска.
     pub ignored_apps: Arc<Mutex<Vec<String>>>,
     /// Настройка `file_upload_limit_mb`, общая с сервисом.
@@ -238,6 +240,7 @@ fn start_service_with(app: &AppHandle, backfill: bool) -> anyhow::Result<bool> {
         state.history.clone(),
         state.ignored_apps.clone(),
         state.upload_limit_mb.clone(),
+        state.notes.clone(),
         std::sync::Arc::new(move |e| match e {
             UiEvent::Status(_) => publish_status(&handle),
             // Записи из чужой истории приходят пачками (вход в группу, импорт
@@ -285,6 +288,12 @@ fn start_service_with(app: &AppHandle, backfill: bool) -> anyhow::Result<bool> {
             UiEvent::PinFailed(why) => {
                 tracing::warn!("{why}");
                 let _ = handle.emit("clipwire://pin-failed", &why);
+            }
+            UiEvent::NotesChanged => {
+                let _ = handle.emit("clipwire://notes-changed", ());
+            }
+            UiEvent::NoteFailed(why) => {
+                let _ = handle.emit("clipwire://note-failed", &why);
             }
             UiEvent::NewEntry => {
                 let on = handle
@@ -394,6 +403,7 @@ fn load_state() -> anyhow::Result<AppState> {
         settings: Mutex::new(settings),
         reader: history.reader(),
         history: Arc::new(Mutex::new(history)),
+        notes: clipwire_agent::notes::Notes::open(&paths.dir)?,
         service: Mutex::new(None),
         service_attempted: Default::default(),
         excluded: Default::default(),

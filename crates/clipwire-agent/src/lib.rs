@@ -18,6 +18,7 @@ pub mod image;
 pub mod image_file;
 pub mod import_send;
 pub mod loopguard;
+pub mod notes;
 pub mod p2p;
 #[cfg(target_os = "macos")]
 pub mod paste_import;

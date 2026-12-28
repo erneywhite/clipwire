@@ -78,6 +78,10 @@ pub enum UiEvent {
     /// Сервер не принял закреп (квота, размер): текст для человека. Запись
     /// закреплена только на этом устройстве.
     PinFailed(String),
+    /// Заметки изменились с другого устройства или дошли до сервера.
+    NotesChanged,
+    /// Правка заметки не ушла в группу: текст для человека.
+    NoteFailed(String),
     /// Ключ администратора сервера устарел (его сменили): сервис уже забыл
     /// его на диске, синхронизация идёт без него. Интерфейс просит ввести
     /// новый код сервера администратора.
@@ -692,6 +696,7 @@ impl Service {
         history: Arc<Mutex<History>>,
         ignored_apps: Arc<Mutex<Vec<String>>>,
         upload_limit_mb: Arc<AtomicU64>,
+        notes: Arc<crate::notes::Notes>,
         on_event: UiCallback,
     ) -> Result<Self> {
         let paused = Arc::new(AtomicBool::new(false));
@@ -770,7 +775,9 @@ impl Service {
                     paused: paused.clone(),
                     device,
                 };
-                let engine = engine.with_pins(book.clone(), Arc::new(source));
+                let engine = engine
+                    .with_pins(book.clone(), Arc::new(source))
+                    .with_notes(notes);
                 if let Some(b) = &blobs {
                     // Файлы закрепов по книге — сразу, до первой чистки
                     // внешнего хранилища: связи с сервером может и не быть.
@@ -1001,6 +1008,8 @@ impl Service {
                             }
                         }
                         Event::PinFailed(why) => on_event(UiEvent::PinFailed(why)),
+                        Event::NotesChanged => on_event(UiEvent::NotesChanged),
+                        Event::NoteFailed(why) => on_event(UiEvent::NoteFailed(why)),
                         // Ключ уже не подходит серверу: на диске он только
                         // заставлял бы каждый запуск сначала пробовать его.
                         Event::AdminKeyStale => {

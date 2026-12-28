@@ -290,6 +290,8 @@ fn headless(state: AgentState, paths: &Paths, send: Option<String>) -> Result<()
                 // Без книги закрепов движок их не синхронизирует.
                 Event::Pin(_) | Event::PinFiles { .. } => {}
                 Event::PinFailed(why) => eprintln!("{why}"),
+                Event::NotesChanged => {}
+                Event::NoteFailed(why) => eprintln!("{why}"),
                 Event::AdminKeyStale => eprintln!(
                     "ключ администратора сервера устарел: нужен новый код (clipwire-agent admin cwserver2-…)"
                 ),
@@ -337,6 +339,7 @@ fn run(state: AgentState, paths: Paths) -> Result<()> {
     clipwire_agent::exclusions::set(&settings.exclusion_rules);
     clipwire_agent::exclusions::set_gitignore(settings.use_gitignore);
     let rt = tokio::runtime::Runtime::new()?;
+    let notes = clipwire_agent::notes::Notes::open(&paths.dir)?;
     let service = Service::start(
         rt.handle(),
         Some(state),
@@ -348,6 +351,7 @@ fn run(state: AgentState, paths: Paths) -> Result<()> {
         Arc::new(std::sync::atomic::AtomicU64::new(
             settings.file_upload_limit_mb,
         )),
+        notes,
         Arc::new(|e| match e {
             UiEvent::Status(Status::Online) => eprintln!("на связи"),
             UiEvent::Status(Status::Offline(r)) => eprintln!("нет связи: {r}"),
@@ -425,6 +429,8 @@ fn run(state: AgentState, paths: Paths) -> Result<()> {
             UiEvent::StorageWarning(w) => eprintln!("{w}"),
             UiEvent::PinsChanged => eprintln!("закрепы изменились на другом устройстве"),
             UiEvent::PinFailed(why) => eprintln!("{why}"),
+            UiEvent::NotesChanged => eprintln!("заметки изменились"),
+            UiEvent::NoteFailed(why) => eprintln!("{why}"),
         }),
     )?;
     eprintln!("синхронизация буфера запущена, Ctrl+C — выход");

@@ -15,7 +15,7 @@ use clipwire_core::p2p::P2P_ALPN;
 use clipwire_core::proto::io::{read_msg, write_msg};
 use clipwire_core::proto::{
     ALPNS, ClientMsg, DeviceEntry, GroupStats, PinStats, ServerMsg, alpn_version, knows_admin,
-    knows_deletes, knows_pins, knows_server_info, knows_stats, server_outdated,
+    knows_deletes, knows_notes, knows_pins, knows_server_info, knows_stats, server_outdated,
 };
 use clipwire_core::{Content, DeviceId, Ext, ExtList, GroupId, GroupKey, Item, ItemId, SourceApp};
 use iroh::endpoint::{Connection, presets};
@@ -24,9 +24,11 @@ use tokio::sync::mpsc;
 
 use crate::blobs::Blobs;
 use crate::devices::{Control, RekeyNotice, Rekeyed};
+use crate::notes::Notes;
 use crate::pins::{PinApply, PinSource, Pins};
 use crate::state::AgentState;
 
+mod note_engine;
 mod pin_engine;
 
 /// Сколько элементов истории отправлять подряд без паузы: половина очереди
@@ -298,6 +300,10 @@ pub enum Event {
         item: Item,
         own: Option<Vec<usize>>,
     },
+    /// Заметки изменились с другого устройства или дошли до сервера.
+    NotesChanged,
+    /// Правка заметки не ушла в группу (место, размер): текст для человека.
+    NoteFailed(String),
     /// Сервер не принял закреп (квота, размер): текст для человека. Запись
     /// остаётся закреплённой только на этом устройстве.
     PinFailed(String),
@@ -480,6 +486,9 @@ pub struct Engine {
     pin_source: Option<Arc<dyn PinSource>>,
     /// Закрепы в текущей сессии: страницы, ответы, отправленное.
     ps: pin_engine::PinSession,
+    /// Заметки устройства; `None` — не синхронизируются.
+    notes: Option<Arc<Notes>>,
+    ns: note_engine::NoteSession,
     /// Файлы закрепов, которые ждут резерва, и починка закрепов: живёт
     /// дольше сессии (до перезапуска движка).
     fix: pin_engine::Repairs,
@@ -558,6 +567,8 @@ impl Engine {
             pins: None,
             pin_source: None,
             ps: Default::default(),
+            notes: None,
+            ns: Default::default(),
             fix: Default::default(),
             pin_stats_waiters: VecDeque::new(),
             clipped: VecDeque::new(),
@@ -1103,10 +1114,29 @@ impl Engine {
         self.pin_send(&conn, &key, &mut send).await?;
         let storage = self.blobs.as_ref().map(|b| b.storage().clone());
         let pins = self.pins.clone();
+        self.notes_start(knows_notes(alpn));
+        self.note_send(&key, &mut send, false).await?;
+        let notes = self.notes.clone();
 
         loop {
             let repair_at = self.ps.next_repair();
+            let notes_at = self.ns.due;
             tokio::select! {
+                // Прошла пауза после правки заметки.
+                _ = async {
+                    match notes_at {
+                        Some(t) => tokio::time::sleep_until(t.into()).await,
+                        None => std::future::pending().await,
+                    }
+                }, if self.ns.ready && notes_at.is_some() => {
+                    self.note_send(&key, &mut send, false).await?;
+                }
+                _ = async {
+                    match &notes {
+                        Some(n) => n.wake.notified().await,
+                        None => std::future::pending().await,
+                    }
+                }, if self.ns.ready => self.note_edited(),
                 // Подошёл срок починки закрепа (`pin_engine::pin_repairs`).
                 _ = async {
                     match repair_at {
@@ -1141,6 +1171,8 @@ impl Engine {
                 c = local.recv() => match c {
                     Some(c) => self.push(&conn, &mut send, c).await?,
                     None => {
+                        // Правки заметок, которые ждали паузы.
+                        self.note_send(&key, &mut send, true).await?;
                         // Закрываем поток и ждём, пока сервер его дочитает: при
                         // немедленном close QUIC выбросит ещё не доставленное.
                         // Подтверждения QUIC мало: сервер мог получить данные, но
@@ -1160,6 +1192,7 @@ impl Engine {
                     Some(m) => {
                         self.handle_msg(&key, m)?;
                         self.pin_send(&conn, &key, &mut send).await?;
+                        self.note_send(&key, &mut send, false).await?;
                         // Настройки группы спрашиваем, когда сервер ответил
                         // на проверку карточек: сервер без карточек их тем
                         // более не знает, а обрыв от незнакомого сообщения
@@ -1293,6 +1326,10 @@ impl Engine {
         // ответы уходят серверу).
         if pin_engine::is_pin_msg(&msg) {
             self.ps.inbox.push_back(msg);
+            return Ok(());
+        }
+        if note_engine::is_note_msg(&msg) {
+            self.note_inbox(msg);
             return Ok(());
         }
         if crate::admin::is_admin_reply(&msg) {
@@ -1545,7 +1582,8 @@ impl Engine {
         }
         // Закрепы — тоже до рассылки пакетов: сервер чистит закрепы старой
         // группы при смене ключа, и устройства с новым ключом подтянут их
-        // уже из новой группы.
+        // уже из новой группы. Заметки каждое устройство зальёт туда само
+        // (`crate::notes`).
         self.reseal_pins(&new_key, &mut send2).await?;
         // Ответ на список значит, что карточка (и настройки, и закрепы) уже
         // записаны.

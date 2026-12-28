@@ -56,7 +56,6 @@ pub fn set(
         NoteOutcome::ServerFull => failed(NoteFail::NoSpace {
             max: q.max_total_bytes,
         }),
-        NoteOutcome::NoNote => failed(NoteFail::Invalid("такой заметки на сервере нет".into())),
         NoteOutcome::Rotated => Ok(None),
     }
 }
