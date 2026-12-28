@@ -51,8 +51,16 @@ fn prune_now(app: &AppHandle) {
     let dir = clipwire_agent::blobs::files_dir(&state.paths.dir);
     let virtual_dir = clipwire_agent::clipboard::virtual_dir(&state.paths.dir);
     // Обход всех карточек: вторым соединением, без замка истории.
-    let (keep, paths) =
+    let refs =
         clipwire_agent::history::read(&state.history, state.reader.as_ref(), |h| h.file_refs());
+    let (keep, paths) = match refs {
+        Ok(r) => r,
+        // Неполный список выдал бы нужные файлы за ничьи: до следующего раза.
+        Err(e) => {
+            tracing::warn!("кэш файлов не чищу, история прочиталась не вся: {e:#}");
+            return;
+        }
+    };
     // Что качается — после обхода: запись, пришедшая во время обхода, уже
     // качается и попадёт сюда, хотя в снимок истории не попала.
     let busy = busy(&state);

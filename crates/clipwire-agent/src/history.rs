@@ -1835,13 +1835,15 @@ impl History {
     /// только таблицу `cards`. Нечитаемые строки пропускаются; поправки
     /// (карточки из тел, пометки) отдаются соединению записи после обхода.
     /// `offset` — сколько живых строк пропустить, не расшифровывая (когда
-    /// подходит любая).
+    /// подходит любая). `false` — часть строк пропущена, потому что карточек,
+    /// которые пришлось открывать по телам, оказалось больше [`MAX_SCAN_BODIES`]:
+    /// по такому обходу нельзя судить, чего в истории нет.
     fn scan(
         &self,
         pinned_only: bool,
         offset: usize,
         mut f: impl FnMut(ItemId, i64, bool, Card) -> ControlFlow<()>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let sql = format!(
             "SELECT id, seen_ms, pinned, card_nonce, card, body_nonce FROM cards
              WHERE {}{LIVE}
@@ -1879,7 +1881,7 @@ impl History {
         // Поправки — после чтения: пока открыт запрос, соединение записи не
         // пишет, а соединение чтения не пишет вовсе.
         self.queue_fixes(fixes);
-        res
+        res.map(|()| budget > 0)
     }
 
     /// Самая свежая запись с таким ключевым хэшем.
@@ -2672,12 +2674,15 @@ impl History {
     /// число убранных.
     pub fn prune_icons(&mut self) -> Result<usize> {
         let mut used = std::collections::HashSet::new();
-        self.scan(false, 0, |_, _, _, card| {
+        let whole = self.scan(false, 0, |_, _, _, card| {
             if let Some(k) = card.icon {
                 used.insert(k);
             }
             ControlFlow::Continue(())
         })?;
+        if !whole {
+            return Ok(0);
+        }
         let all: Vec<Vec<u8>> = self
             .conn
             .prepare_cached("SELECT key FROM icons")?
@@ -3078,15 +3083,21 @@ impl History {
     /// Блобы и пути файлов всех записей, одним обходом: скачанное по блобам
     /// в кэше ещё нужно, забранные виртуальные файлы по путям — тоже (см.
     /// `cache::prune_virtual`). Обход всех карточек: звать через
-    /// [`HistoryReader`] и не из асинхронной задачи.
-    pub fn file_refs(&self) -> (HashSet<BlobId>, HashSet<PathBuf>) {
+    /// [`HistoryReader`] и не из асинхронной задачи. Ошибка — обход неполный:
+    /// по нему нельзя решать, что удалять.
+    pub fn file_refs(&self) -> Result<(HashSet<BlobId>, HashSet<PathBuf>)> {
         let (mut blobs, mut paths) = (HashSet::new(), HashSet::new());
-        self.any_files(|_, files| {
-            blobs.extend(files.iter().filter_map(|f| f.blob));
-            paths.extend(files.iter().map(|f| PathBuf::from(&f.path)));
-            false
-        });
-        (blobs, paths)
+        let whole = self.scan(false, 0, |_, _, _, card| {
+            if card.kind == CardKind::Files {
+                blobs.extend(card.files.iter().filter_map(|f| f.blob));
+                paths.extend(card.files.iter().map(|f| PathBuf::from(&f.path)));
+            }
+            ControlFlow::Continue(())
+        })?;
+        if !whole {
+            bail!("не все карточки истории открылись");
+        }
+        Ok((blobs, paths))
     }
 }
 
@@ -3710,7 +3721,7 @@ mod tests {
             )
             .unwrap();
         assert!(card.is_some());
-        assert_eq!(h.file_refs().0, HashSet::from([blob]));
+        assert_eq!(h.file_refs().unwrap().0, HashSet::from([blob]));
         drop(h);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -4879,6 +4890,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Обход оборвался: чистка не должна принять неполный список за полный.
+    #[test]
+    fn file_refs_fails_instead_of_returning_a_part() {
+        let mut h = History::in_memory();
+        text(&mut h, "запись", 10);
+        assert!(h.file_refs().is_ok());
+        h.conn
+            .execute("UPDATE cards SET seen_ms = 'мусор'", [])
+            .unwrap();
+        assert!(h.file_refs().is_err());
+    }
+
     #[test]
     fn scan_visible_pages_filters_and_stops_at_cutoff() {
         let mut h = History::in_memory();
@@ -5386,7 +5409,7 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(h.local_p2p_file(blob), Some(f2));
-        assert_eq!(h.file_refs().1.len(), 2);
+        assert_eq!(h.file_refs().unwrap().1.len(), 2);
         assert!(h.any_files(|local, files| local && files[0].path == "/home/a/other.iso"));
         assert!(!h.any_files(|local, files| local && files[0].path == "/home/a/big.iso"));
     }
@@ -5520,7 +5543,7 @@ mod tests {
         let n = h.len();
         println!("подсчёт ({n}): {:?}", t.elapsed());
         let t = Instant::now();
-        let (blobs, _) = h.file_refs();
+        let (blobs, _) = h.file_refs().unwrap();
         println!(
             "file_refs() по всем карточкам ({}): {:?}",
             blobs.len(),

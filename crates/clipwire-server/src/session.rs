@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use clipwire_core::admin::AdminFail;
 use clipwire_core::delete::MAX_DELETE_BYTES;
-use clipwire_core::proto::io::{IoError, read_msg, read_msg_limited, write_msg};
+use clipwire_core::proto::io::{FrameReader, IoError, read_msg_limited, write_msg};
 use clipwire_core::proto::{
     ClientMsg, ServerMsg, knows_admin, knows_deletes, knows_devices_changed, knows_group_admins,
     knows_group_invites, knows_notes, knows_pins, knows_server_info,
@@ -439,6 +439,12 @@ async fn serve(
         tracing::info!(group = %short(&group), "у группы появился админ");
     }
 
+    // Регистрация до истории: элемент, который пришёл, пока она отдаётся
+    // (это могут быть минуты), ждёт в очереди и уйдёт следом. Его id может
+    // быть меньше уже отданного, и обход базы его бы пропустил. Попавшее и в
+    // историю, и в очередь клиент узнаёт по id.
+    let (tx, mut rx) = crate::hub::queue();
+    let reg = shared.hub.register(group, device, tx);
     // История по одному элементу и прямо из базы: картинки вместе не влезут
     // в один кадр, а держать всю историю в памяти на каждый вход незачем.
     send_msg(&mut send, &ServerMsg::Joined).await?;
@@ -454,10 +460,8 @@ async fn serve(
     }
     send_msg(&mut send, &ServerMsg::HistoryEnd).await?;
 
-    let (tx, mut rx) = crate::hub::queue();
-    let reg = shared.hub.register(group, device, tx);
     // Записки об удалении — только клиентам по `clipwire/5`; старые оборвут
-    // соединение на незнакомом `Deleted`. Регистрация раньше записок: удаление,
+    // соединение на незнакомом `Deleted`. Подписка раньше записок: удаление,
     // пришедшее между ними, придёт и рассылкой, повтор безвреден.
     if knows_devices_changed(conn.alpn()) {
         reg.subscribe_devices();
@@ -501,10 +505,11 @@ async fn serve(
         device,
     ));
     let mut pending = PendingGroup(shared.store.is_pending(&group)?);
+    let mut recv = FrameReader::new(recv);
 
     loop {
         tokio::select! {
-            msg = read_msg::<_, ClientMsg>(&mut recv) => {
+            msg = recv.next::<ClientMsg>() => {
                 let msg = msg?;
                 // В незавершённой группе смены ключа — только то, что нужно
                 // для смены ключа: карточка, настройки, закрепы и заметки
@@ -840,11 +845,12 @@ fn need_admins_alpn(conn: &Connection) -> Result<()> {
 async fn serve_admin(
     shared: &Arc<Shared>,
     mut send: iroh::endpoint::SendStream,
-    mut recv: iroh::endpoint::RecvStream,
+    recv: iroh::endpoint::RecvStream,
     key: clipwire_core::AdminKey,
     mut closing: tokio::sync::watch::Receiver<u64>,
     ctx: AdminCtx,
 ) -> Result<()> {
+    let mut recv = FrameReader::new(recv);
     let mut admin = AdminSession::default();
     if !admin.auth(shared, &key) {
         // Без группы с неверным ключом соединению делать нечего.
@@ -856,7 +862,7 @@ async fn serve_admin(
     send_msg(&mut send, &ServerMsg::AdminOk).await?;
     loop {
         tokio::select! {
-            msg = read_msg::<_, ClientMsg>(&mut recv) => {
+            msg = recv.next::<ClientMsg>() => {
                 let Some(msg) = msg? else { return Ok(()) };
                 if let ClientMsg::AdminAuth { key } = &msg {
                     let reply = if admin.auth(shared, key) {

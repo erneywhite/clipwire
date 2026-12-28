@@ -230,7 +230,18 @@ fn show_at(app: &AppHandle, opened: Opened) {
 
     #[cfg(windows)]
     {
-        *state.prev_window.lock().unwrap_or_else(|e| e.into_inner()) = win::foreground();
+        // Окно вставки, предпросмотр и редактор вставку не принимают: если
+        // впереди они (сочетание нажали ещё раз), цель остаётся прежней.
+        // Откреплённая заметка и настройки — обычные окна, вставлять можно.
+        let front = win::foreground();
+        let ours = ["popup", "preview", "editor"].iter().any(|l| {
+            app.get_webview_window(l)
+                .and_then(|w| w.hwnd().ok())
+                .is_some_and(|h| h.0 as isize == front)
+        });
+        if !ours {
+            *state.prev_window.lock().unwrap_or_else(|e| e.into_inner()) = front;
+        }
     }
     #[cfg(target_os = "macos")]
     {
@@ -666,22 +677,33 @@ pub async fn return_and_paste(app: &AppHandle, label: &str, paste: bool) {
     // Если сначала спрятать окно, Windows отдаст фокус кому-то ещё, и
     // SetForegroundWindow из фонового процесса молча откажет.
     #[cfg(windows)]
-    let focused = paste && {
-        let prev = *app
-            .state::<PopupState>()
-            .prev_window
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        win::focus(prev)
-    };
+    let target = paste
+        .then(|| {
+            *app.state::<PopupState>()
+                .prev_window
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+        })
+        .filter(|&prev| win::focus(prev));
     if let Some(w) = app.get_webview_window(label) {
         let _ = w.hide();
     }
     #[cfg(windows)]
-    if focused {
+    if let Some(prev) = target {
         // Окну нужно мгновение, чтобы принять фокус, иначе Ctrl+V уйдёт в никуда.
         tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-        win::send_paste();
+        // За это время вперёд могло выйти другое окно, а в буфере может быть
+        // пароль: вставляем только в то, откуда пришли.
+        let mut tries = 0;
+        while win::foreground() != prev && tries < 20 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            tries += 1;
+        }
+        if win::foreground() == prev {
+            win::send_paste();
+        } else {
+            tracing::warn!("впереди другое окно, вставка только в буфер");
+        }
     }
     #[cfg(target_os = "macos")]
     mac::return_and_paste(app, label, paste).await;

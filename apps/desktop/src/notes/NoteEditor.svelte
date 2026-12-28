@@ -5,11 +5,12 @@
   import { onMount } from 'svelte'
   import { EditorView, type NodeView } from 'prosemirror-view'
   import type { Node } from 'prosemirror-model'
+  import type { Transaction } from 'prosemirror-state'
   import { openUrl } from '@tauri-apps/plugin-opener'
   import { api } from '../lib/api'
   import { t } from '../lib/i18n'
   import { deviceName, isMac } from '../lib/platform'
-  import type { Line } from './lines'
+  import { NOTE_ROOM, noteSize, type Line } from './lines'
   import { inline } from './md'
   import { addClip, copyText, createState, pasteText, replaceDoc, toggleTask, toLines, typeBox } from './model'
   import { NoteSync, type Note, type SaveState } from './sync'
@@ -58,9 +59,19 @@
     }[save],
   )
 
-  /** Дописать правку и дождаться. */
-  export function flush(): Promise<void> {
-    return sync?.flush() ?? Promise.resolve()
+  /** Дописать правку и дождаться. `false` — не записалась. */
+  export async function flush(): Promise<boolean> {
+    await sync?.flush()
+    return !sync?.unsaved
+  }
+
+  /** Правка не помещается в заметку. Убавлять можно и сверх предела. */
+  function tooBig(tr: Transaction): boolean {
+    // Дешёвая оценка сверху: точный подсчёт нужен только большим заметкам.
+    const lines = toLines(tr.doc)
+    if (lines.reduce((n, l) => n + l.text.length * 3 + l.ext.length + 24, 0) <= NOTE_ROOM) return false
+    const size = noteSize(lines)
+    return size > NOTE_ROOM && size > noteSize(toLines(tr.before))
   }
 
   export function focus() {
@@ -153,6 +164,12 @@
       attributes: { 'aria-label': t('Текст заметки'), role: 'textbox', 'aria-multiline': 'true', spellcheck: 'false' },
       nodeViews: { task: taskView, clip: clipView },
       dispatchTransaction(tr) {
+        if (tr.docChanged && !tr.getMeta('remote') && tooBig(tr)) {
+          // Набранное браузер уже вписал в страницу: вернуть как было.
+          v.updateState(v.state)
+          error = t('Не поместилось: заметка не может быть больше 256 КБ')
+          return
+        }
         v.updateState(v.state.apply(tr))
         if (!tr.docChanged) return
         changed(v)
@@ -228,7 +245,9 @@
 
   async function fromClipboard() {
     try {
-      const { line, local_only } = await api.noteClip()
+      const { line, local_only } = await api.noteClip(
+        view ? toLines(view.state.doc).flatMap((l) => (l.app?.icon ? [l.app.name] : [])) : [],
+      )
       if (local_only) asking = line
       else insert(line)
     } catch (e) {

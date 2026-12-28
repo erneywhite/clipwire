@@ -10,7 +10,7 @@
   import { canDownload, canDrop, entriesByBlob, entryProgress, fetchLabel, isGone, isHere, onlyThere, progressLabel, type TransferMap } from '../lib/transfer'
   import { getCurrentWindow } from '@tauri-apps/api/window'
   import EntryRow from '../lib/EntryRow.svelte'
-  import { anchored, anchoredById, disjoint, HeightCache, keptInDom, offsets, reloadCount, rowAt, rowsLeft, scrollFor, visibleRange, type Range, type RowShape } from '../lib/vlist'
+  import { anchored, anchoredById, disjoint, HeightCache, keptInDom, offsets, reloadCount, rowAt, rowsLeft, scrollFor, selectedAfter, visibleRange, type Range, type RowShape } from '../lib/vlist'
   import AppTag from '../lib/AppTag.svelte'
   import AiTag from '../lib/AiTag.svelte'
   import { t } from '../lib/i18n'
@@ -216,6 +216,9 @@
   // Номер списка: смена запроса, вкладки или фильтра его меняет, и ответы
   // на старые запросы отбрасываются.
   let gen = 0
+  // Для какого `gen` список уже показан. Первый ответ нового запроса выбирает
+  // верхнюю строку, а не ту, что стояла в прошлом списке.
+  let shownGen = -1
   // Запрос, по которому построен текущий список. Строка поиска (query) уходит
   // вперёд на паузу перед запросом; до неё перечитывание по событию и
   // подгрузка следующей страницы должны читать тот же список, что на экране.
@@ -258,7 +261,9 @@
       const top = listEl?.scrollTop ?? 0
       const y = anchoredById(before, idsBefore, offs, items.map((e) => e.id), top)
       if (y !== top) tick().then(() => setScroll(y))
-      if (sel >= items.length) sel = Math.max(0, items.length - 1)
+      const from = shownGen === g ? idsBefore : []
+      shownGen = g
+      sel = selectedAfter(from, items.map((e) => e.id), sel)
       if (loadFailed) {
         loadFailed = false
         error = ''
@@ -1020,6 +1025,9 @@
   }
 
   async function onKey(e: KeyboardEvent) {
+    // Enter и стрелки во время набора иероглифов принадлежат методу ввода.
+    // WebKit на последнем Enter уже сбрасывает isComposing, остаётся код 229.
+    if (e.isComposing || e.keyCode === 229) return
     // Поле подписи держит клавиши у себя (NoteEdit). Сюда они доходить не
     // должны, но если дойдут — ни списку, ни поиску они не принадлежат.
     if ((e.target as HTMLElement | null)?.closest?.('.note-edit')) return

@@ -32,7 +32,7 @@
 
   function onkeydown(e: KeyboardEvent) {
     e.stopPropagation()
-    if (e.isComposing) return
+    if (e.isComposing || e.keyCode === 229) return
     if (e.key === 'Enter') {
       e.preventDefault()
       done = true

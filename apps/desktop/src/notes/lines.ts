@@ -50,3 +50,17 @@ export function sameLines(a: Line[], b: Line[]): boolean {
 export function isBlank(lines: Line[]): boolean {
   return lines.every((l) => l.kind <= KIND.clip && l.text.trim() === '')
 }
+
+/**
+ * Сколько байт текста и меток помещается в заметку. Предел — 256 КБ вместе с
+ * шифрованием и служебными полями (`MAX_NOTE_BYTES` в clipwire-core), запас
+ * оставлен на них и на пометки слияния.
+ */
+export const NOTE_ROOM = 252 * 1024
+
+const utf8 = new TextEncoder()
+
+/** Размер строк в заметке, с округлением вверх. `ext` приходит в base64. */
+export function noteSize(lines: Line[]): number {
+  return lines.reduce((n, l) => n + utf8.encode(l.text).length + Math.ceil(l.ext.length * 0.75) + 24, 0)
+}

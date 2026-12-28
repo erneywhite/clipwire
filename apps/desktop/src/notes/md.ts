@@ -17,9 +17,16 @@ export interface Token {
 const INLINE =
   /(`+)([^`]|[^`].*?[^`])\1(?!`)|\*\*(\S|\S.*?\S)\*\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|https?:\/\/[^\s<>"'`]+/g
 
+/**
+ * Длиннее строка показывается как есть. Поиск пар квадратичный: 30 КБ из
+ * одних «[» разбирались 0,7 с, и так на каждую клавишу.
+ */
+const INLINE_MAX = 4000
+
 /** Разметка внутри одной строки. */
 export function inline(text: string): Token[] {
   const out: Token[] = []
+  if (text.length > INLINE_MAX) return out
   for (const m of text.matchAll(INLINE)) {
     const from = m.index
     let to = from + m[0].length

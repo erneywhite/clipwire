@@ -547,7 +547,7 @@ impl Notes {
     /// Сдвинуть курсор на следующую по порядку правку. `true` — между ней и
     /// курсором есть пропуск, нужна страница.
     fn advance(&self, b: &mut Book, rev: u64) -> bool {
-        if rev == b.index.cursor + 1 {
+        if Some(rev) == b.index.cursor.checked_add(1) {
             b.index.cursor = rev;
             self.save_index(b);
         }
@@ -813,6 +813,17 @@ mod tests {
             std::fs::read(bad.with_extension("unread")).unwrap(),
             b"broken"
         );
+    }
+
+    /// Сервер прислал наибольший номер правки: следующая не роняет движок.
+    #[test]
+    fn huge_rev_does_not_overflow() {
+        let t = Tmp::new();
+        let n = Notes::open(&t.0).unwrap();
+        let id = NoteId([1; 16]);
+        n.page(E, vec![incoming(id, u64::MAX, note(1, &[(1, "a")]))]);
+        n.broadcast(incoming(id, 5, note(2, &[(1, "б")])));
+        assert_eq!(n.cursor(), u64::MAX);
     }
 
     #[test]

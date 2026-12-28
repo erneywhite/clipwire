@@ -159,6 +159,8 @@ const en: Record<string, string> = {
   'Добавлено в заметку': 'Added to note',
   'Удалить заметку': 'Delete note',
   'Оставить': 'Keep',
+  'Не поместилось: заметка не может быть больше 256 КБ': "That doesn't fit: a note can't be larger than 256 KB",
+  'Правка не сохранена. Закрыть ещё раз — потерять её': 'Not saved. Close again to lose the edit',
   'Удалить заметку на всех устройствах группы?': 'Delete the note on every device in the group?',
 }
 

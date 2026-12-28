@@ -291,7 +291,15 @@ struct Copier {
     /// содержимого: у закреплённой записи прежнюю загрузку берут отсюда, а не
     /// из истории (части закрепа живут по своим правилам).
     pushed: Arc<Mutex<std::collections::HashMap<[u8; 32], Content>>>,
+    /// Ждавшее связи, но скопированное потом ещё раз как «только здесь»
+    /// ([`Withdrawn`]).
+    withdrawn: Withdrawn,
 }
+
+/// Хэши содержимого, которое движок держит до появления связи, а отправлять
+/// его уже нельзя: то же самое скопировали на паузе или после запрета в
+/// «Что отправлять». Последнее решение человека важнее.
+pub(crate) type Withdrawn = Arc<Mutex<std::collections::HashSet<[u8; 32]>>>;
 
 /// Больше отпечатков папок не помним: дальше память чистится целиком.
 const MAX_FINGERPRINTS: usize = 4096;
@@ -322,6 +330,7 @@ impl Copier {
         let mut marks = marks;
         if in_group && !(send && allowed) {
             crate::history::mark_local_only(&mut marks.extra);
+            self.withdraw(&content.hash());
         }
         let send = send && allowed && in_group;
         let prepare = send && self.blobs.is_some();
@@ -579,7 +588,11 @@ impl Copier {
             h.id_by_hash(&hash).and_then(|id| h.get(id))
         };
         match entry {
-            Some(e) if e.local && may_send(send_kinds(), &e.content) => {
+            Some(e)
+                if e.local
+                    && !crate::history::is_local_only(&e.ext)
+                    && may_send(send_kinds(), &e.content) =>
+            {
                 if matches!(e.content, Content::Files(_)) {
                     let me = self.clone();
                     // Метка ИИ остаётся на записи и уходит с элементом.
@@ -619,6 +632,19 @@ impl Copier {
             // Записи больше нет (удалили) или её больше нельзя отправлять — и
             // досылать нечего.
             _ => mark.clear(),
+        }
+    }
+
+    /// Отозвать копирование, которое ещё ждёт связи: пометка на диске и
+    /// очередь движка.
+    fn withdraw(&self, hash: &[u8; 32]) {
+        let Some(mark) = &self.mark else { return };
+        if mark.get().as_ref() == Some(hash) {
+            self.withdrawn
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(*hash);
+            mark.clear();
         }
     }
 
@@ -664,6 +690,10 @@ impl Copier {
                 // появлялась уже после отправки и досылалась при каждом запуске.
                 let mark = self.mark.as_ref();
                 let hash = content.hash();
+                self.withdrawn
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&hash);
                 if let Some(m) = mark {
                     m.set(&hash);
                 }
@@ -739,6 +769,7 @@ impl Service {
                 })
             }));
         }
+        let withdrawn = Withdrawn::default();
         let (device, engine) = match state {
             Some(state) => {
                 let (ctl_tx, ctl_rx) = mpsc::channel(8);
@@ -766,7 +797,8 @@ impl Service {
                     &paths.dir,
                     &group_key.group_id(),
                 ))
-                .with_control(ctl_rx);
+                .with_control(ctl_rx)
+                .with_withdrawn(withdrawn.clone());
                 let device = engine.device();
                 let book = Pins::open(&paths.dir, group_key.group_id());
                 let source = HistorySource {
@@ -825,6 +857,7 @@ impl Service {
             mark: synced.then(|| crate::push_mark::PushMark::new(&paths_dir)),
             fingerprints: Default::default(),
             pushed: Default::default(),
+            withdrawn,
         };
         // Прошлый раз программу закрыли, пока последнее копирование ждало
         // связи: дослать его первым.
@@ -1989,6 +2022,7 @@ mod tests {
             mark: Some(mark.clone()),
             fingerprints: Default::default(),
             pushed: Default::default(),
+            withdrawn: Default::default(),
         };
         // «Движок»: получил копирование — пометка уже должна быть, снимает её.
         let engine_mark = mark.clone();
@@ -2035,6 +2069,7 @@ mod tests {
             mark: None,
             fingerprints: Default::default(),
             pushed: Default::default(),
+            withdrawn: Default::default(),
         };
         let origin = clipwire_core::AiOrigin {
             client: "claude-code".into(),
@@ -2120,6 +2155,7 @@ mod tests {
             mark: Some(mark.clone()),
             fingerprints: Default::default(),
             pushed: Default::default(),
+            withdrawn: Default::default(),
         };
         c.resend_marked();
         let out = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
@@ -2135,6 +2171,51 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         assert_eq!(history.lock().unwrap().len(), 1, "новой записи нет");
         assert_eq!(sounds.load(Ordering::SeqCst), 0, "без звука копирования");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Скопировано без связи, потом то же самое на паузе: ни движок, ни
+    /// следующий запуск его уже не отправляют.
+    #[tokio::test]
+    async fn copy_on_pause_withdraws_the_waiting_one() {
+        let d = tmp("withdraw");
+        let (tx, mut rx) = mpsc::channel::<Outgoing>(4);
+        let mark = crate::push_mark::PushMark::new(&d);
+        let c = Copier {
+            tx: Arc::new(Mutex::new(Some(tx))),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            history: Arc::new(Mutex::new(History::open(&d.join("h")).unwrap())),
+            device: DeviceId([1; 32]),
+            device_name: "тест".into(),
+            on_event: Arc::new(|_| {}),
+            blobs: None,
+            limit_mb: Arc::new(AtomicU64::new(1)),
+            rt: tokio::runtime::Handle::current(),
+            mark: Some(mark.clone()),
+            fingerprints: Default::default(),
+            pushed: Default::default(),
+            withdrawn: Default::default(),
+        };
+        let text = Content::Text("пароль".into());
+        let has = |h: &[u8; 32]| c.withdrawn.lock().unwrap().contains(h);
+        c.dispatch(text.clone(), true, Marks::default());
+        rx.recv().await.unwrap();
+        assert_eq!(mark.get(), Some(text.hash()));
+        // Другое содержимое на паузе ждущего не касается.
+        c.dispatch(Content::Text("иное".into()), false, Marks::default());
+        assert_eq!(mark.get(), Some(text.hash()));
+        c.dispatch(text.clone(), false, Marks::default());
+        assert_eq!(mark.get(), None);
+        assert!(has(&text.hash()));
+        // Пометка осталась от прошлой версии: запись «только здесь» не досылается.
+        mark.set(&text.hash());
+        c.resend_marked();
+        assert!(rx.try_recv().is_err());
+        assert_eq!(mark.get(), None);
+        // Снова скопировано без паузы — отправляется.
+        c.dispatch(text.clone(), true, Marks::default());
+        rx.recv().await.unwrap();
+        assert!(!has(&text.hash()));
         let _ = std::fs::remove_dir_all(d);
     }
 
@@ -2164,6 +2245,7 @@ mod tests {
             mark: None,
             fingerprints: Default::default(),
             pushed: Default::default(),
+            withdrawn: Default::default(),
         };
         let app = SourceApp {
             name: "Блокнот".into(),
@@ -2220,6 +2302,7 @@ mod tests {
             mark: None,
             fingerprints: Default::default(),
             pushed: Default::default(),
+            withdrawn: Default::default(),
         };
         let folder = |path: &str, size: u64| {
             Content::Files(vec![FileRef {
@@ -2300,6 +2383,7 @@ mod tests {
             mark: None,
             fingerprints: Default::default(),
             pushed: Default::default(),
+            withdrawn: Default::default(),
         };
         let dir = d.join("папка");
         std::fs::create_dir_all(&dir).unwrap();
@@ -2406,6 +2490,7 @@ mod tests {
             mark: None,
             fingerprints: Default::default(),
             pushed: Default::default(),
+            withdrawn: Default::default(),
         };
         let app = SourceApp {
             name: "Блокнот".into(),
@@ -2513,6 +2598,7 @@ mod tests {
             mark: None,
             fingerprints: Default::default(),
             pushed: Default::default(),
+            withdrawn: Default::default(),
         };
         let paused = Arc::new(AtomicBool::new(true));
         let src = HistorySource {
@@ -2626,6 +2712,7 @@ mod tests {
             mark: None,
             fingerprints: Default::default(),
             pushed: Default::default(),
+            withdrawn: Default::default(),
         };
         let started = now_ms() - 5_000;
         history

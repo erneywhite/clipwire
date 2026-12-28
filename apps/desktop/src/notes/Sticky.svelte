@@ -23,9 +23,20 @@
     timer = setTimeout(() => (info = ''), 2000)
   }
 
-  async function close(back = false) {
-    await editor?.flush()
-    if (back) await api.noteOpen(id)
+  // Правка не записалась, и человек об этом уже знает: второе закрытие проходит.
+  let warned = false
+
+  async function canClose(): Promise<boolean> {
+    if ((await (editor?.flush() ?? true)) || warned) return true
+    warned = true
+    info = t('Правка не сохранена. Закрыть ещё раз — потерять её')
+    clearTimeout(timer)
+    return false
+  }
+
+  async function back() {
+    if (!(await canClose())) return
+    await api.noteOpen(id)
     await win.close()
   }
 
@@ -51,6 +62,10 @@
     const off = [
       listen<Settings>('clipwire://settings-changed', (e) => theme(e.payload)),
       listen('clipwire://notes-changed', () => editor?.refresh()),
+      // Сюда приходят и крестик, и Alt+F4.
+      win.onCloseRequested(async (e) => {
+        if (!(await canClose())) e.preventDefault()
+      }),
       win.onFocusChanged(({ payload }) => {
         if (!payload) void editor?.flush()
       }),
@@ -63,10 +78,10 @@
   <header data-tauri-drag-region>
     <!-- Заголовок заметки — её первая строка, повторять его здесь незачем. -->
     <span data-tauri-drag-region role="status">{info}</span>
-    <button title={t('Вернуть в Clipwire')} aria-label={t('Вернуть в Clipwire')} onclick={() => close(true)}>
+    <button title={t('Вернуть в Clipwire')} aria-label={t('Вернуть в Clipwire')} onclick={back}>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 13v6H5V5h6M11 13l8-8M11 8v5h5" /></svg>
     </button>
-    <button title={t('Закрыть')} aria-label={t('Закрыть')} onclick={() => close()}>
+    <button title={t('Закрыть')} aria-label={t('Закрыть')} onclick={() => win.close()}>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
     </button>
   </header>

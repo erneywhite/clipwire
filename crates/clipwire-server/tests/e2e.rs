@@ -1086,6 +1086,76 @@ async fn history_over_16_mib_is_sent_item_by_item() -> Result<()> {
     server.shutdown().await
 }
 
+/// Кадр пришёл не целиком, а отправителю в это время рассылают чужой элемент:
+/// уже прочитанное начало не теряется.
+#[tokio::test(flavor = "multi_thread")]
+async fn broadcast_does_not_break_a_half_read_frame() -> Result<()> {
+    let (server, relay) = start_server().await?;
+    let info = server.info.clone();
+    let key = GroupKey::generate()?;
+    let mut a = joined(&info, &relay, &key).await?;
+    let mut b = joined(&info, &relay, &key).await?;
+
+    let item = Item::new(a.device, Content::Text("длинное".repeat(100)));
+    let frame = clipwire_core::proto::encode_frame(&ClientMsg::Push(key.seal(&item)?))?;
+    let (head, tail) = frame.split_at(frame.len() / 2);
+    a.send.write_all(head).await?;
+    // Сервер успел начать читать кадр.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let other = b.push_text(&key, "встречное").await?;
+    match a.next().await? {
+        ServerMsg::Deliver(s) => assert_eq!(key.open(&s)?, other),
+        m => anyhow::bail!("ждали Deliver, пришло {m:?}"),
+    }
+    a.send.write_all(tail).await?;
+    match b.next().await? {
+        ServerMsg::Deliver(s) => assert_eq!(key.open(&s)?, item),
+        m => anyhow::bail!("ждали Deliver, пришло {m:?}"),
+    }
+    server.shutdown().await
+}
+
+/// Элемент пришёл, пока новое соединение ещё качает историю, и id у него
+/// меньше уже отданных: он уходит следом за историей.
+#[tokio::test(flavor = "multi_thread")]
+async fn item_pushed_during_join_history_is_delivered() -> Result<()> {
+    let (server, relay) = start_server_with(|c| c.max_item_bytes = 7 * 1024 * 1024).await?;
+    let info = server.info.clone();
+    let key = GroupKey::generate()?;
+    let mut a = joined(&info, &relay, &key).await?;
+    let mut b = joined(&info, &relay, &key).await?;
+    // Больше окна QUIC: пока C не читает, сервер стоит посреди истории.
+    let big = "ж".repeat(3 * 1024 * 1024);
+    for i in 0..3 {
+        a.push_text(&key, &format!("{i}{big}")).await?;
+        b.next().await?;
+    }
+    let mut c = Client::connect(&info, &relay, "test-token").await?;
+    write_msg(&mut c.send, &join_as_admin(&key)).await?;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_millis() as u64;
+    let late = Item::backdated(a.device, Content::Text("позже".into()), now - 60_000);
+    write_msg(&mut a.send, &ClientMsg::Push(key.seal(&late)?)).await?;
+    // Сервер его принял.
+    b.next().await?;
+
+    assert_eq!(c.next().await?, ServerMsg::Joined);
+    loop {
+        match c.next().await? {
+            ServerMsg::History { .. } => {}
+            ServerMsg::HistoryEnd => break,
+            m => anyhow::bail!("ждали историю, пришло {m:?}"),
+        }
+    }
+    match c.next().await? {
+        ServerMsg::Deliver(s) => assert_eq!(key.open(&s)?, late),
+        m => anyhow::bail!("ждали Deliver, пришло {m:?}"),
+    }
+    server.shutdown().await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn item_from_the_future_is_dropped() -> Result<()> {
     let (server, relay) = start_server().await?;

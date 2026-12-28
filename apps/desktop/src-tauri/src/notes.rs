@@ -169,10 +169,43 @@ fn line_from(d: LineDto) -> CmdResult<Line> {
 }
 
 fn note_dto(v: &View, names: &HashMap<DeviceId, String>) -> NoteDto {
+    let mut lines: Vec<LineDto> = v.note.lines.iter().map(|l| line_dto(l, names)).collect();
+    // Значок программы лежит в одной вставке на заметку ([`drop_icon`]).
+    let icons: HashMap<String, String> = lines
+        .iter()
+        .filter_map(|l| l.app.as_ref())
+        .filter_map(|a| Some((a.name.clone(), a.icon.clone()?)))
+        .collect();
+    for a in lines.iter_mut().filter_map(|l| l.app.as_mut()) {
+        if a.icon.is_none() {
+            a.icon = icons.get(&a.name).cloned();
+        }
+    }
     NoteDto {
         id: v.id.hex(),
-        lines: v.note.lines.iter().map(|l| line_dto(l, names)).collect(),
+        lines,
         synced: v.synced,
+    }
+}
+
+/// Программы, значок которых в заметке уже есть.
+fn icon_owners(lines: &[Line]) -> Vec<String> {
+    lines
+        .iter()
+        .filter_map(|l| l.ext_get::<SourceApp>(line_ext::SOURCE_APP))
+        .filter(|a| !a.icon_png.is_empty())
+        .map(|a| a.name)
+        .collect()
+}
+
+/// Убрать из вставки значок, если он в заметке уже есть: в каждой строке он
+/// съедал бы предел размера заметки.
+fn drop_icon(l: &mut Line, have: &[String]) {
+    if let Some(mut app) = l.ext_get::<SourceApp>(line_ext::SOURCE_APP)
+        && have.contains(&app.name)
+    {
+        app.icon_png.clear();
+        l.ext_set(line_ext::SOURCE_APP, &app);
     }
 }
 
@@ -269,6 +302,8 @@ pub fn note_save(
         Some(id) => state.notes.save(&note_id(&id)?, &parse(seen)?, lines),
     }
     .map_err(save_error)?;
+    // Окна заметок обновлению не мешают, а набор текста мешает.
+    crate::updates::touch(&app);
     changed(&app);
     Ok((!v.note.deleted).then(|| note_dto(&v, &names(&state))))
 }
@@ -319,7 +354,7 @@ pub fn note_add_entry(
 ) -> CmdResult<bool> {
     let state = app.state::<AppState>();
     let e = entry(&state, &entry_id)?;
-    let line = clip_line(&e)?;
+    let mut line = clip_line(&e)?;
     if is_local_only(&e.ext) && !confirmed {
         return Ok(false);
     }
@@ -329,6 +364,7 @@ pub fn note_add_entry(
             let id = note_id(&id)?;
             let cur = state.notes.get(&id).ok_or(tr("Этой заметки уже нет"))?;
             let mut lines = cur.note.lines.clone();
+            drop_icon(&mut line, &icon_owners(&lines));
             lines.push(line);
             state.notes.save(&id, &cur.note.lines, lines)
         }
@@ -338,9 +374,10 @@ pub fn note_add_entry(
     Ok(true)
 }
 
-/// Последний скопированный текст — для кнопки «Из буфера».
+/// Последний скопированный текст — для кнопки «Из буфера». `have` — программы,
+/// значок которых в заметке уже есть.
 #[tauri::command(async)]
-pub fn note_clip(app: AppHandle) -> CmdResult<ClipDto> {
+pub fn note_clip(app: AppHandle, have: Vec<String>) -> CmdResult<ClipDto> {
     use clipwire_agent::history::CardKind;
     let state = app.state::<AppState>();
     let e = {
@@ -350,8 +387,15 @@ pub fn note_clip(app: AppHandle) -> CmdResult<ClipDto> {
             .and_then(|id| h.get(*id))
     }
     .ok_or(tr("В истории ещё нет скопированного текста"))?;
+    let mut l = clip_line(&e)?;
+    let shown = line_dto(&l, &HashMap::new());
+    drop_icon(&mut l, &have);
     Ok(ClipDto {
-        line: line_dto(&clip_line(&e)?, &HashMap::new()),
+        // Показать значок надо и там, где он не хранится.
+        line: LineDto {
+            app: shown.app,
+            ..line_dto(&l, &HashMap::new())
+        },
         local_only: is_local_only(&e.ext),
     })
 }
@@ -605,6 +649,38 @@ mod tests {
         })
         .unwrap();
         assert_eq!(cleared.ext, l.ext[..1]);
+    }
+
+    /// Значок программы хранится в заметке один раз, а виден у всех вставок.
+    #[test]
+    fn app_icon_is_stored_once() {
+        let clip = |name: &str| {
+            let mut l = line(kind::CLIP, "текст", false);
+            let app = SourceApp {
+                name: name.into(),
+                exe: String::new(),
+                icon_png: vec![7; 2000],
+            };
+            l.ext_set(line_ext::SOURCE_APP, &app);
+            l
+        };
+        let mut lines = vec![clip("Блокнот")];
+        for name in ["Блокнот", "Терминал"] {
+            let mut l = clip(name);
+            drop_icon(&mut l, &icon_owners(&lines));
+            lines.push(l);
+        }
+        let size = |l: &Line| l.ext.iter().map(|e| e.data.len()).sum::<usize>();
+        assert!(size(&lines[1]) < 100 && size(&lines[2]) > 2000);
+        let dto = note_dto(&view(lines), &HashMap::new());
+        let app = |i: usize| dto.lines[i].app.as_ref().unwrap();
+        assert_eq!(app(1).name, "Блокнот");
+        assert_eq!(app(1).icon, app(0).icon);
+        assert!(
+            dto.lines
+                .iter()
+                .all(|l| l.app.as_ref().unwrap().icon.is_some())
+        );
     }
 
     #[test]

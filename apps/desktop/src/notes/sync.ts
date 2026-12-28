@@ -32,6 +32,12 @@ export type SaveState = 'new' | 'editing' | 'local' | 'synced' | 'error'
 
 const PAUSE_MS = 400
 
+/**
+ * Правки, которые не записались до закрытия редактора (диск полон). Живут,
+ * пока живо окно: открытая снова заметка начнёт с них. Ключ новой заметки — ''.
+ */
+const drafts = new Map<string, { seen: Line[]; lines: Line[] }>()
+
 export class NoteSync {
   id: string | null
   private seen: Line[]
@@ -48,6 +54,18 @@ export class NoteSync {
     this.id = note?.id ?? null
     this.seen = note?.lines ?? []
     view.state(note ? (note.synced ? 'synced' : 'local') : 'new')
+    const draft = drafts.get(this.id ?? '')
+    if (draft) {
+      drafts.delete(this.id ?? '')
+      this.seen = draft.seen
+      view.apply(draft.lines)
+      this.edited()
+    }
+  }
+
+  /** Есть правка, которой нет на диске. */
+  get unsaved(): boolean {
+    return this.dirty
   }
 
   /** В редакторе что-то поменяли. */
@@ -131,6 +149,7 @@ export class NoteSync {
     const last = this.view.read()
     this.view = { read: () => last, apply() {}, created() {}, gone() {}, state() {} }
     await this.flush()
+    if (this.dirty) drafts.set(this.id ?? '', { seen: this.seen, lines: last })
     if (this.id !== null && isBlank(last) && !this.dirty) await this.api.remove(this.id).catch(() => {})
   }
 }

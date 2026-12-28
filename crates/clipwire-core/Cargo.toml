@@ -26,4 +26,4 @@ uuid = { version = "1.29.2", features = ["v7", "serde"] }
 tokio = ["dep:tokio"]
 
 [dev-dependencies]
-tokio = { version = "1.54.1", features = ["macros", "rt", "io-util"] }
+tokio = { version = "1.54.1", features = ["macros", "rt", "io-util", "time"] }

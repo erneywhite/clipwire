@@ -760,6 +760,10 @@ pub static EN: &[(&str, &str)] = &[
         "A line of the note arrived damaged",
     ),
     (
+        "Ответить можно только в окне вопроса",
+        "You can only answer in the request window",
+    ),
+    (
         "Заметка больше {kb} КБ, правка не сохранена",
         "The note is larger than {kb} KB, the change was not saved",
     ),

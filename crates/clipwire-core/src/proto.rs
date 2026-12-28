@@ -849,6 +849,61 @@ pub mod io {
         Ok(Some(decode_body(&body)?))
     }
 
+    /// Сколько места под тело кадра добавляется за раз: длину называет
+    /// собеседник, и верить ей до прихода самих байтов незачем.
+    const GROW: usize = 64 * 1024;
+
+    /// Чтение кадров там, где его могут отменить: в `select!` рядом с другими
+    /// событиями. [`read_msg`] для этого не годится: он держит прочитанное
+    /// внутри future, и отмена посреди кадра теряет байты, а следующий вызов
+    /// читает с середины. Здесь недочитанный кадр лежит в самой структуре.
+    #[derive(Debug)]
+    pub struct FrameReader<R> {
+        r: R,
+        prefix: [u8; 4],
+        /// Сколько байтов кадра (вместе с префиксом) уже прочитано.
+        got: usize,
+        body: Vec<u8>,
+    }
+
+    impl<R: AsyncRead + Unpin> FrameReader<R> {
+        pub fn new(r: R) -> Self {
+            Self {
+                r,
+                prefix: [0; 4],
+                got: 0,
+                body: Vec::new(),
+            }
+        }
+
+        /// Следующее сообщение; `Ok(None)` — собеседник закрыл поток. Отмена
+        /// ничего не теряет: `read` отдаёт байты только вместе с готовностью.
+        pub async fn next<T: DeserializeOwned>(&mut self) -> Result<Option<T>, IoError> {
+            while self.got < 4 {
+                let n = self.r.read(&mut self.prefix[self.got..]).await?;
+                if n == 0 {
+                    return Ok(None);
+                }
+                self.got += n;
+            }
+            let len = frame_len_limited(self.prefix, MAX_FRAME)?;
+            while self.got - 4 < len {
+                let at = self.got - 4;
+                if self.body.len() == at {
+                    self.body.resize(len.min(at + GROW), 0);
+                }
+                let n = self.r.read(&mut self.body[at..]).await?;
+                if n == 0 {
+                    return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+                }
+                self.got += n;
+            }
+            self.got = 0;
+            let body = std::mem::take(&mut self.body);
+            Ok(Some(decode_body(&body)?))
+        }
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -867,6 +922,30 @@ pub mod io {
             assert_eq!(m1, ServerMsg::Error("x".into()));
             assert_eq!(m2, ServerMsg::Joined);
             assert!(read_msg::<_, ServerMsg>(&mut b).await.unwrap().is_none());
+        }
+
+        /// Чтение отменяют после каждого куска, как это делает `select!`,
+        /// когда рядом срабатывает другая ветка.
+        #[tokio::test]
+        async fn frame_reader_survives_cancel() {
+            use std::time::Duration;
+            let (mut a, b) = tokio::io::duplex(1024 * 1024);
+            let big = ServerMsg::Error("я".repeat(100_000));
+            let mut bytes = encode_frame(&big).unwrap();
+            bytes.extend(encode_frame(&ServerMsg::Joined).unwrap());
+            let mut r = FrameReader::new(b);
+            let mut got: Vec<ServerMsg> = Vec::new();
+            // Первые куски по байту: отмена попадает и внутрь префикса.
+            let (head, tail) = bytes.split_at(6);
+            for part in head.chunks(1).chain(tail.chunks(30_000)) {
+                a.write_all(part).await.unwrap();
+                while let Ok(m) = tokio::time::timeout(Duration::from_millis(5), r.next()).await {
+                    got.push(m.unwrap().unwrap());
+                }
+            }
+            assert_eq!(got, [big, ServerMsg::Joined]);
+            drop(a);
+            assert!(r.next::<ServerMsg>().await.unwrap().is_none());
         }
 
         #[tokio::test]

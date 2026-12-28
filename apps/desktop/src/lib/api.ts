@@ -679,7 +679,8 @@ export const api = {  settings: () => invoke<Settings>('get_settings'),
   noteAddEntry: (note: string | null, entryId: string, confirmed: boolean) =>
     invoke<boolean>('note_add_entry', { note, entryId, confirmed }),
   /** Последний скопированный текст строкой заметки. */
-  noteClip: () => invoke<{ line: Line; local_only: boolean }>('note_clip'),
+  /** `have` — программы, значок которых в заметке уже есть. */
+  noteClip: (have: string[]) => invoke<{ line: Line; local_only: boolean }>('note_clip', { have }),
   noteCopy: (text: string) => invoke<void>('note_copy', { text }),
   noteDetach: (id: string) => invoke<void>('note_detach', { id }),
   noteOpen: (id: string) => invoke<void>('note_open', { id }),

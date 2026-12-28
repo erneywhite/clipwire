@@ -619,10 +619,12 @@ pub fn history_delete(app: AppHandle, state: State<'_, AppState>, id: String) ->
 /// здесь, как при удалении закреплённой записи: иначе они вернулись бы.
 #[tauri::command]
 pub fn history_clear(
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
     keep_pinned: bool,
-) -> CmdResult<()> {
+) -> Result<(), String> {
+    crate::admin::only_settings(&window)?;
     if !keep_pinned && let Some(pins) = group_pins(&state) {
         let pinned = state
             .history
@@ -660,7 +662,12 @@ pub fn get_settings(state: State<'_, AppState>) -> Settings {
 }
 
 #[tauri::command]
-pub async fn save_settings(app: AppHandle, mut settings: Settings) -> CmdResult<()> {
+pub async fn save_settings(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    mut settings: Settings,
+) -> Result<(), String> {
+    crate::admin::only_settings(&window)?;
     let state = app.state::<AppState>();
     // Чтение, запись на диск и замена в памяти — под одним замком: канал MCP
     // пишет настройки так же (`mcp::update_settings`), и записи не теряются.
@@ -868,7 +875,8 @@ pub fn set_window_background(app: AppHandle, color: String) {
 /// Поставить обновление сейчас (кнопка в «О программе»). Движок
 /// останавливается так же, как при выходе; на Windows процесс завершается.
 #[tauri::command]
-pub async fn update_install(app: AppHandle) -> CmdResult<()> {
+pub async fn update_install(window: tauri::WebviewWindow, app: AppHandle) -> Result<(), String> {
+    crate::admin::only_settings(&window)?;
     crate::updates::install(app).await
 }
 

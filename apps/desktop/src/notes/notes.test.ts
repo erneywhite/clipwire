@@ -3,7 +3,7 @@
 // node src/notes/notes.test.ts, как остальные *.test.ts.
 import { strict as assert } from 'node:assert'
 import { TextSelection, type Command, type EditorState } from 'prosemirror-state'
-import { KIND, newLine, sameLines, type Line } from './lines.ts'
+import { KIND, newLine, NOTE_ROOM, noteSize, sameLines, type Line } from './lines.ts'
 import { inline, parse, plain, serialize } from './md.ts'
 import { addClip, copyText, createState, pasteText, replaceDoc, toLines, toggleTask, typeBox } from './model.ts'
 import { NoteSync, type Note, type NoteView } from './sync.ts'
@@ -200,4 +200,34 @@ reply = () => null
 const g = new Fake()
 await new NoteSync(api, g, { id: 'n', lines: [], synced: true }).refresh()
 assert.ok(g.isGone)
+// Не записалось до закрытия: открытая снова заметка начинает с набранного.
+reply = () => {
+  throw new Error('диск')
+}
+const lost = new Fake()
+lost.lines = [ln('a', 'было')]
+const s1 = new NoteSync(api, lost, { id: 'd', lines: [ln('a', 'было')], synced: true })
+lost.lines = [ln('a', 'стало')]
+s1.edited()
+await s1.flush()
+assert.ok(s1.unsaved)
+await s1.close()
+reply = (lines) => ({ id: 'd', lines, synced: true })
+const again = new Fake()
+const s2 = new NoteSync(api, again, { id: 'd', lines: [ln('a', 'было')], synced: true })
+assert.deepEqual(brief(again.lines), ['-стало'])
+await s2.flush()
+assert.deepEqual([calls.at(-1), s2.unsaved], [['d', ['-было'], ['-стало']], false])
+const third = new Fake()
+new NoteSync(api, third, { id: 'd', lines: [], synced: true })
+assert.deepEqual(brief(third.lines), brief(new Fake().lines), 'черновик используется один раз')
+
+// Размер — по байтам UTF-8, с метками; длинная строка не размечается.
+assert.equal(noteSize([{ ...ln('a', 'яя'), ext: 'AAAA' }]), 4 + 3 + 24)
+assert.ok(NOTE_ROOM < 256 * 1024)
+const t0 = performance.now()
+assert.deepEqual(inline('['.repeat(30_000)), [])
+inline('**a '.repeat(1000))
+assert.ok(performance.now() - t0 < 200, 'разбор длинной строки не тормозит')
+
 console.log('заметки: всё прошло')

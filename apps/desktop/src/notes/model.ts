@@ -122,7 +122,7 @@ function decorate(state: EditorState, labels: Labels): DecorationSet {
     const active = focused && from < end && to > pos
     for (const t of inline(n.textContent)) {
       const at = pos + 1
-      const link = t.kind === 'link' ? { title: labels.link } : {}
+      const link = t.kind === 'link' ? { title: `${t.href}\n${labels.link}` } : {}
       out.push(Decoration.inline(at + t.from, at + t.to, { class: `md-${t.kind}`, ...link }))
       for (const [a, b] of t.marks) {
         out.push(Decoration.inline(at + a, at + b, { class: active ? 'md-mark' : 'md-mark md-off' }))
