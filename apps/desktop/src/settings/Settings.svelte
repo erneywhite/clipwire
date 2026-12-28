@@ -78,7 +78,8 @@
   let cacheBusy = $state(false)
 
   // Клавиши
-  let recording = $state(false)
+  // Какое сочетание сейчас записывают.
+  let recording = $state<'popup_hotkey' | 'note_hotkey' | null>(null)
 
   // Обновления
   let update = $state<Update | null>(null)
@@ -422,13 +423,14 @@
     e.preventDefault()
     e.stopPropagation()
     if (e.key === 'Escape') {
-      recording = false
+      recording = null
       return
     }
     const accel = fromEvent(e)
     if (accel) {
-      recording = false
-      save({ popup_hotkey: accel })
+      const which = recording
+      recording = null
+      save({ [which]: accel })
     }
   }
 
@@ -1077,9 +1079,32 @@
         <div class="card">
           <div class="kv">
             <span>{t('Окно вставки')}</span>
-            <button class="key" class:rec={recording} onclick={() => (recording = !recording)}>
-              {recording ? t('Нажмите сочетание… (Esc — отмена)') : hotkeyLabel(s.popup_hotkey)}
+            <button
+              class="key"
+              class:rec={recording === 'popup_hotkey'}
+              onclick={() => (recording = recording === 'popup_hotkey' ? null : 'popup_hotkey')}
+            >
+              {recording === 'popup_hotkey' ? t('Нажмите сочетание… (Esc — отмена)') : hotkeyLabel(s.popup_hotkey)}
             </button>
+          </div>
+          <div class="kv">
+            <span>{t('Новая заметка')}</span>
+            <span class="keyset">
+              {#if s.note_hotkey && recording !== 'note_hotkey'}
+                <button class="drop" onclick={() => save({ note_hotkey: '' })}>{t('Убрать')}</button>
+              {/if}
+              <button
+                class="key"
+                class:rec={recording === 'note_hotkey'}
+                onclick={() => (recording = recording === 'note_hotkey' ? null : 'note_hotkey')}
+              >
+                {recording === 'note_hotkey'
+                  ? t('Нажмите сочетание… (Esc — отмена)')
+                  : s.note_hotkey
+                    ? hotkeyLabel(s.note_hotkey)
+                    : t('Не назначено')}
+              </button>
+            </span>
           </div>
         </div>
         {#if info?.system_shortcut}
@@ -1718,6 +1743,21 @@
     font-family: var(--font-mono);
     font-size: var(--text-s);
     align-self: center;
+  }
+  .keyset {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--space-2);
+  }
+  .drop {
+    border: 0;
+    background: none;
+    color: var(--c-muted);
+    font-size: var(--text-s);
+    cursor: pointer;
+  }
+  .drop:hover {
+    color: var(--c-text);
   }
   .key.rec {
     border-color: var(--c-accent);

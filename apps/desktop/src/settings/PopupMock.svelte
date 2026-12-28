@@ -52,7 +52,7 @@
     <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>
     <span>{t('Найти в буфере')}</span>
   </div>
-  <div class="tabs"><span class="on">{t('История')}</span><span>{t('Закреплённое')}</span></div>
+  <div class="tabs"><span class="on">{t('История')}</span><span>{t('Закреплённое')}</span><span>{t('Заметки')}</span></div>
   <ul class="list">
     {#each samples as item, i (item.id)}
       <EntryRow {item} transfers={sampleTransfers} index={i} selected={i === 0} />

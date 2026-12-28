@@ -1,0 +1,488 @@
+<script lang="ts">
+  // Редактор одной заметки: в окне вставки справа от списка и в откреплённом
+  // окне. Компонент живёт, пока открыта одна заметка: для другой его создают
+  // заново ({#key}), а этот при закрытии дописывает правку.
+  import { onMount } from 'svelte'
+  import { EditorView, type NodeView } from 'prosemirror-view'
+  import type { Node } from 'prosemirror-model'
+  import { openUrl } from '@tauri-apps/plugin-opener'
+  import { api } from '../lib/api'
+  import { t } from '../lib/i18n'
+  import { deviceName, isMac } from '../lib/platform'
+  import type { Line } from './lines'
+  import { inline } from './md'
+  import { addClip, copyText, createState, pasteText, replaceDoc, toggleTask, toLines, typeBox } from './model'
+  import { NoteSync, type Note, type SaveState } from './sync'
+
+  let {
+    note,
+    autofocus = false,
+    compact = false,
+    onclip,
+    oncreated,
+    ongone,
+    onescape,
+    ondetach,
+    onremove,
+  }: {
+    /** null — новая: на диске появится с первой буквой. */
+    note: Note | null
+    autofocus?: boolean
+    /** Откреплённое окно: без ряда кнопок. */
+    compact?: boolean
+    /** Двойной щелчок по вставке из буфера. */
+    onclip: (text: string) => void
+    oncreated?: (id: string) => void
+    ongone?: () => void
+    onescape?: () => void
+    ondetach?: () => void
+    onremove?: (at: HTMLElement) => void
+  } = $props()
+
+  let host: HTMLDivElement
+  let view: EditorView | undefined
+  let sync: NoteSync | undefined
+  let save = $state<SaveState>('new')
+  let error = $state('')
+  let empty = $state(false)
+  // Запись «только здесь» ждёт согласия: заметка уйдёт в группу.
+  let asking = $state<Line | null>(null)
+
+  const status = $derived(
+    {
+      new: t('новая заметка'),
+      editing: t('сохраняется'),
+      local: t('сохранено на этом устройстве'),
+      synced: t('сохранено · есть на сервере'),
+      error: '',
+    }[save],
+  )
+
+  /** Дописать правку и дождаться. */
+  export function flush(): Promise<void> {
+    return sync?.flush() ?? Promise.resolve()
+  }
+
+  export function focus() {
+    view?.focus()
+  }
+
+  export function refresh() {
+    void sync?.refresh()
+  }
+
+  function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text = ''): HTMLElementTagNameMap[K] {
+    const e = document.createElement(tag)
+    e.className = cls
+    if (text) e.textContent = text
+    return e
+  }
+
+  /** Нажатие мышью не должно забирать у редактора фокус и курсор. */
+  function button(e: HTMLElement, act: () => void) {
+    e.addEventListener('mousedown', (ev) => ev.preventDefault())
+    e.addEventListener('click', act)
+  }
+
+  function taskView(node: Node, v: EditorView, getPos: () => number | undefined): NodeView {
+    const dom = el('div', 'task')
+    const box = el('input', 'box')
+    box.type = 'checkbox'
+    box.contentEditable = 'false'
+    const contentDOM = el('div', 'task-text')
+    dom.append(box, contentDOM)
+    const show = (n: Node) => {
+      box.checked = n.attrs.done
+      box.setAttribute('aria-label', n.textContent || t('Пункт'))
+      dom.classList.toggle('done', n.attrs.done)
+    }
+    show(node)
+    button(box, () => {
+      const pos = getPos()
+      const n = pos === undefined ? null : v.state.doc.nodeAt(pos)
+      if (n) v.dispatch(v.state.tr.setNodeAttribute(pos!, 'done', !n.attrs.done))
+    })
+    return {
+      dom,
+      contentDOM,
+      update: (n) => n.type === node.type && (show(n), true),
+      stopEvent: (e) => e.target === box,
+      ignoreMutation: (m) => m.type !== 'selection' && !contentDOM.contains(m.target),
+    }
+  }
+
+  function clipView(node: Node): NodeView {
+    const dom = el('div', 'clip')
+    dom.title = compact ? t('Двойной щелчок — скопировать') : t('Двойной щелчок — вставить в прежнее окно')
+    const contentDOM = el('pre', '')
+    dom.append(contentDOM)
+    if (node.attrs.app) {
+      const from = el('div', 'clip-from')
+      from.contentEditable = 'false'
+      if (node.attrs.app.icon) {
+        const img = el('img', '')
+        img.src = node.attrs.app.icon
+        img.alt = ''
+        img.draggable = false
+        from.append(img)
+      }
+      from.append(node.attrs.app.name)
+      dom.append(from)
+    }
+    return {
+      dom,
+      contentDOM,
+      update: (n) => n.type === node.type && n.attrs.app?.name === node.attrs.app?.name,
+      ignoreMutation: (m) => m.type !== 'selection' && !contentDOM.contains(m.target),
+    }
+  }
+
+  function changed(v: EditorView) {
+    const doc = v.state.doc
+    empty = doc.childCount === 1 && doc.firstChild!.content.size === 0 && doc.firstChild!.type.name === 'line'
+  }
+
+  onMount(() => {
+    const labels = {
+      link: isMac ? t('⌘ и щелчок — открыть ссылку') : t('Ctrl и щелчок — открыть ссылку'),
+      conflict: (device: string) => t('другой вариант с «{device}»', { device: deviceName(device) }),
+      clear: t('Убрать пометку'),
+    }
+    const v: EditorView = new EditorView(host, {
+      state: createState(note?.lines ?? [], labels),
+      attributes: { 'aria-label': t('Текст заметки'), role: 'textbox', 'aria-multiline': 'true', spellcheck: 'false' },
+      nodeViews: { task: taskView, clip: clipView },
+      dispatchTransaction(tr) {
+        v.updateState(v.state.apply(tr))
+        if (!tr.docChanged) return
+        changed(v)
+        if (!tr.getMeta('remote')) sync?.edited()
+      },
+      handleTextInput(_v, _from, _to, text) {
+        const tr = typeBox(v.state, text)
+        if (tr) v.dispatch(tr)
+        return !!tr
+      },
+      // Всегда текстом: оформление из чужих программ заметке не нужно.
+      handlePaste(_v, e) {
+        const text = e.clipboardData?.getData('text/plain')
+        if (text) v.dispatch(pasteText(v.state, text))
+        return true
+      },
+      clipboardTextSerializer: copyText,
+      handleDoubleClickOn(_v, _pos, node, _nodePos, _e, direct) {
+        if (!direct || node.type.name !== 'clip' || !node.textContent) return false
+        onclip(node.textContent)
+        return true
+      },
+      handleClick(_v, pos, e) {
+        if (!(isMac ? e.metaKey : e.ctrlKey)) return false
+        const at$ = v.state.doc.resolve(pos)
+        const at = at$.parentOffset
+        const link = inline(at$.parent.textContent).find((x) => x.href && x.from <= at && at <= x.to)
+        if (link) openUrl(link.href!).catch((err) => (error = String(err)))
+        return !!link
+      },
+      handleDOMEvents: {
+        click(_v, e) {
+          const b = (e.target as HTMLElement).closest<HTMLElement>('.clash')
+          if (!b) return false
+          v.dispatch(v.state.tr.setNodeAttribute(Number(b.dataset.pos), 'conflict', null))
+          return true
+        },
+      },
+      handleKeyDown(_v, e) {
+        if (e.key !== 'Escape' || !onescape || e.isComposing) return false
+        onescape()
+        return true
+      },
+    })
+    view = v
+    const s = new NoteSync({ get: api.noteGet, save: api.noteSave, remove: api.noteDelete }, {
+      read: () => toLines(v.state.doc),
+      apply(lines) {
+        const tr = replaceDoc(v.state, lines)
+        if (tr) v.dispatch(tr.setMeta('remote', true))
+      },
+      created: (id) => oncreated?.(id),
+      gone: () => ongone?.(),
+      state(x, err) {
+        save = x
+        error = err ?? ''
+      },
+    }, note)
+    sync = s
+    changed(v)
+    if (autofocus) v.focus()
+    return () => {
+      void s.close()
+      v.destroy()
+    }
+  })
+
+  function toTask() {
+    if (!view) return
+    toggleTask(view.state, view.dispatch)
+    view.focus()
+  }
+
+  async function fromClipboard() {
+    try {
+      const { line, local_only } = await api.noteClip()
+      if (local_only) asking = line
+      else insert(line)
+    } catch (e) {
+      error = String(e)
+    }
+  }
+
+  function insert(line: Line) {
+    asking = null
+    if (!view) return
+    view.dispatch(addClip(view.state, line))
+    view.focus()
+  }
+</script>
+
+<div class="doc" class:empty data-hint={t('Напишите что-нибудь, [] и пробел — пункт')} bind:this={host}></div>
+{#if asking}
+  <div class="ask" role="alert">
+    <p>{t('Эта запись не уходит на другие устройства, а заметка видна всей группе.')}</p>
+    <div class="acts">
+      <button onclick={() => insert(asking!)}>{t('Всё равно добавить')}</button>
+      <button onclick={() => (asking = null)}>{t('Не добавлять')}</button>
+    </div>
+  </div>
+{/if}
+{#if error}
+  <p class="error" role="alert">{error}</p>
+{:else if !compact}
+  <div class="status" aria-live="polite">{status}</div>
+{/if}
+{#if !compact}
+  <div class="acts">
+    <button onclick={toTask}>{t('Пункт')}</button>
+    <button onclick={fromClipboard}>{t('Из буфера')}</button>
+    <button class="icon push" disabled={save === 'new'} title={t('Открепить заметку')} aria-label={t('Открепить заметку')} onclick={ondetach}>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 5h6v6M19 5l-8 8M10 6H5v13h13v-5" /></svg>
+    </button>
+    <button
+      class="icon danger"
+      disabled={save === 'new'}
+      title={t('Удалить')}
+      aria-label={t('Удалить')}
+      onclick={(e) => onremove?.(e.currentTarget)}
+    >
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12M10.5 11v5M13.5 11v5" /></svg>
+    </button>
+  </div>
+{/if}
+
+<style>
+  .doc {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    display: flex;
+    position: relative;
+  }
+  .doc.empty::before {
+    content: attr(data-hint);
+    position: absolute;
+    inset: 6px 0 auto;
+    color: var(--c-muted);
+    pointer-events: none;
+  }
+  .doc :global(.ProseMirror) {
+    flex: 1;
+    min-width: 0;
+    height: max-content;
+    min-height: 100%;
+    padding: 4px 0;
+    outline: none;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    line-height: 1.45;
+    user-select: text;
+    -webkit-user-select: text;
+    cursor: text;
+  }
+  .doc :global(.ProseMirror p) {
+    margin: 0;
+    padding: 2px 0;
+  }
+  /* Первая строка служит заголовком. */
+  .doc :global(.ProseMirror > p:first-child) {
+    font-size: var(--text-l);
+    font-weight: 500;
+    padding-bottom: 4px;
+  }
+  .doc :global(.task) {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr);
+    gap: 10px;
+    align-items: start;
+    padding: 4px 0;
+  }
+  .doc :global(.task .box) {
+    appearance: none;
+    width: 16px;
+    height: 16px;
+    margin: 1px 0 0;
+    border: 1.5px solid var(--c-muted);
+    border-radius: 4px;
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+  }
+  .doc :global(.task .box:checked) {
+    background: var(--c-accent);
+    border-color: var(--c-accent);
+  }
+  .doc :global(.task .box:checked::after) {
+    content: '';
+    width: 8px;
+    height: 4px;
+    border: solid var(--c-on-accent);
+    border-width: 0 0 2px 2px;
+    transform: translateY(-1px) rotate(-45deg);
+  }
+  .doc :global(.task.done .task-text) {
+    color: var(--c-muted);
+    text-decoration: line-through;
+  }
+  .doc :global(.clip) {
+    margin: 6px 0;
+    padding: 8px 12px;
+    border-radius: var(--radius-m);
+    background: var(--c-bg);
+  }
+  .doc :global(.clip pre) {
+    margin: 0;
+    font: 400 var(--text-s) / 1.5 var(--font-mono);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .doc :global(.clip-from) {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-top: 4px;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--c-muted);
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .doc :global(.clip-from img) {
+    width: 14px;
+    height: 14px;
+  }
+  .doc :global(.md-code) {
+    font-family: var(--font-mono);
+    font-size: 0.92em;
+    background: var(--c-bg);
+    border-radius: 4px;
+    padding: 1px 4px;
+  }
+  .doc :global(.md-bold) {
+    font-weight: 500;
+  }
+  /* В заголовке текст и так 500. */
+  .doc :global(p:first-child .md-bold) {
+    font-weight: 700;
+  }
+  .doc :global(.md-link) {
+    color: color-mix(in oklch, var(--c-accent) 75%, var(--c-text));
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    text-decoration-thickness: 1px;
+  }
+  .doc :global(.md-mark) {
+    color: var(--c-muted);
+  }
+  .doc :global(.md-off) {
+    display: none;
+  }
+  .doc :global(.clash) {
+    display: block;
+    margin: 0 0 4px 26px;
+    padding: 0;
+    border: 0;
+    background: none;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--c-muted);
+    cursor: pointer;
+  }
+  .doc :global(.clash:hover) {
+    color: var(--c-text);
+    text-decoration: underline;
+  }
+  .status {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--c-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .error {
+    margin: 0;
+    font-size: var(--text-s);
+    color: var(--c-danger);
+    overflow-wrap: anywhere;
+  }
+  .ask {
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--c-border);
+    border-radius: var(--radius-m);
+  }
+  .ask p {
+    margin: 0 0 var(--space-2);
+  }
+  .acts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .acts button {
+    border: 1px solid var(--c-border);
+    background: transparent;
+    border-radius: var(--radius-m);
+    padding: 6px 12px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background var(--dur-fast) var(--ease-out);
+  }
+  .acts button:hover:not(:disabled) {
+    background: var(--c-hover);
+  }
+  .acts button:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+  .acts button:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .acts .icon {
+    display: grid;
+    place-items: center;
+    padding: 6px 8px;
+  }
+  .acts .push {
+    margin-left: auto;
+  }
+  .acts .danger {
+    color: var(--c-danger);
+  }
+  .acts svg {
+    width: 18px;
+    height: 18px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+</style>

@@ -195,7 +195,7 @@ impl Dev {
         let v = self.notes.get(id).context("нет заметки")?;
         let mut lines = v.note.lines.clone();
         lines.push(Line::new(kind::TEXT, text)?);
-        self.notes.save(id, &v.note, lines)?;
+        self.notes.save(id, &v.note.lines, lines)?;
         Ok(())
     }
 }
@@ -314,7 +314,7 @@ async fn refused_note_stays_local_until_shortened() -> Result<()> {
     assert!(!a.notes.get(&v.id).context("заметка пропала")?.synced);
     let mut lines = v.note.lines.clone();
     lines[0].text = "короткая".into();
-    a.notes.save(&v.id, &v.note, lines)?;
+    a.notes.save(&v.id, &v.note.lines, lines)?;
     a.has(&[&["короткая"]]).await?;
     assert_eq!(a.failed.len(), 1);
     a.stop().await?;

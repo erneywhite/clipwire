@@ -255,7 +255,7 @@ fn file_image_url(f: &clipwire_core::FileRef, path: &std::path::Path) -> Option<
     ))
 }
 
-fn png_url(png: &[u8]) -> String {
+pub(crate) fn png_url(png: &[u8]) -> String {
     format!(
         "data:image/png;base64,{}",
         data_encoding::BASE64.encode(png)
@@ -685,12 +685,13 @@ pub async fn save_settings(app: AppHandle, mut settings: Settings) -> CmdResult<
     clipwire_agent::exclusions::set(&settings.exclusion_rules);
     clipwire_agent::exclusions::set_gitignore(settings.use_gitignore);
 
-    if old.popup_hotkey != settings.popup_hotkey
+    if (&old.popup_hotkey, &old.note_hotkey) != (&settings.popup_hotkey, &settings.note_hotkey)
         && let Err(e) = crate::popup::register_hotkey(&app)
     {
         // Неудачное сочетание (занято другой программой) — откатываем на старое.
         let mut s = state.settings.lock().unwrap_or_else(|e| e.into_inner());
         s.popup_hotkey = old.popup_hotkey.clone();
+        s.note_hotkey = old.note_hotkey.clone();
         let _ = s.save(&state.paths.dir);
         drop(s);
         let _ = crate::popup::register_hotkey(&app);

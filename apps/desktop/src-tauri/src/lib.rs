@@ -11,6 +11,7 @@ mod files;
 mod link;
 mod mcp;
 pub mod mcp_bridge;
+mod notes;
 mod popup;
 mod settings_window;
 mod sound;
@@ -483,6 +484,11 @@ pub fn apply_capture_protection(app: &AppHandle, on: bool) {
             let _ = w.set_content_protected(on);
         }
     }
+    for (label, w) in app.webview_windows() {
+        if notes::is_window(&label) {
+            let _ = w.set_content_protected(on);
+        }
+    }
 }
 
 /// Фон окон в цвет темы: виден, пока страница грузится и пока окно меняет размер.
@@ -499,6 +505,11 @@ pub fn apply_window_background(app: &AppHandle, hex: &str) {
     *WINDOW_BACKGROUND.lock().unwrap_or_else(|e| e.into_inner()) = Some(color);
     for label in ["settings", "popup", "preview", "editor"] {
         if let Some(w) = app.get_webview_window(label) {
+            let _ = w.set_background_color(Some(color));
+        }
+    }
+    for (label, w) in app.webview_windows() {
+        if notes::is_window(&label) {
             let _ = w.set_background_color(Some(color));
         }
     }
@@ -554,6 +565,16 @@ pub fn destroy_window_if(
 /// обработчик событий окна, меню трея) зависает намертво: WebView2 ждёт тот
 /// же поток. Поэтому звать только из фонового потока или async-команды.
 pub fn ensure_window(app: &AppHandle, label: &str) -> Result<(tauri::WebviewWindow, bool), String> {
+    ensure_window_as(app, label, label)
+}
+
+/// [`ensure_window`] для окон, которых бывает несколько: описание берётся из
+/// конфига по `template`, а метка у каждого своя.
+pub fn ensure_window_as(
+    app: &AppHandle,
+    template: &str,
+    label: &str,
+) -> Result<(tauri::WebviewWindow, bool), String> {
     // Два одновременных вызова не должны создавать окно дважды: вторая
     // попытка с той же меткой упала бы. Тот же замок держит и
     // `destroy_window_if`: окно, которое закрывают, не отдаётся как живое.
@@ -570,14 +591,15 @@ pub fn ensure_window(app: &AppHandle, label: &str) -> Result<(tauri::WebviewWind
     if let Some(w) = app.get_webview_window(label) {
         return Ok((w, false));
     }
-    let config = app
+    let mut config = app
         .config()
         .app
         .windows
         .iter()
-        .find(|c| c.label == label)
+        .find(|c| c.label == template)
         .cloned()
-        .ok_or_else(|| format!("в конфиге нет окна {label}"))?;
+        .ok_or_else(|| format!("в конфиге нет окна {template}"))?;
+    config.label = label.to_string();
     let mut builder =
         tauri::WebviewWindowBuilder::from_config(app, &config).map_err(|e| e.to_string())?;
     let background = *WINDOW_BACKGROUND.lock().unwrap_or_else(|e| e.into_inner());
@@ -681,6 +703,8 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
         if args.iter().any(|a| a == "--popup") {
             popup::show(app);
+        } else if args.iter().any(|a| a == "--note") {
+            popup::show_note(app, None);
         } else {
             show_settings(app);
         }
@@ -750,6 +774,16 @@ pub fn run() {
             commands::copy_quietly,
             commands::set_window_background,
             popup::popup_preview,
+            popup::popup_ready,
+            notes::notes_list,
+            notes::note_get,
+            notes::note_save,
+            notes::note_delete,
+            notes::note_add_entry,
+            notes::note_clip,
+            notes::note_copy,
+            notes::note_detach,
+            notes::note_open,
             popup::popup_hide,
             popup::popup_paste,
             popup::popup_paste_text,
@@ -863,8 +897,11 @@ pub fn run() {
             // виден по значку в трее.
             let background = std::env::args().any(|a| a == "--background");
             let popup = std::env::args().any(|a| a == "--popup");
+            notes::restore_windows(app.handle());
             if popup {
                 popup::show(app.handle());
+            } else if std::env::args().any(|a| a == "--note") {
+                popup::show_note(app.handle(), None);
             } else if !background && !after_update.after_auto {
                 show_settings(app.handle());
             }
@@ -901,6 +938,12 @@ pub fn run() {
                     settings_window::remember_geometry(window);
                     settings_window::size_preview_close(window.app_handle());
                 }
+                WindowEvent::CloseRequested { .. } if notes::is_window(window.label()) => {
+                    notes::forget(window);
+                }
+                WindowEvent::Focused(false) if notes::is_window(window.label()) => {
+                    notes::remember(window);
+                }
                 // Окно вставки исчезает, как только уходит фокус: как меню.
                 WindowEvent::Focused(true) if window.label() == "popup" => {
                     tracing::debug!("окно вставки получило фокус");
@@ -927,6 +970,11 @@ pub fn run() {
             }
             if let tauri::RunEvent::Exit = event {
                 mcp::shutdown(app);
+                for (label, w) in app.webview_windows() {
+                    if notes::is_window(&label) {
+                        notes::remember(&w.as_ref().window());
+                    }
+                }
                 // Дать движку дослать очередь перед выходом.
                 let state = app.state::<AppState>();
                 let service = state

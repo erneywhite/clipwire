@@ -756,6 +756,24 @@ pub static EN: &[(&str, &str)] = &[
         "The server refused the pin: {e}",
     ),
     (
+        "Строка заметки пришла повреждённой",
+        "A line of the note arrived damaged",
+    ),
+    (
+        "Заметка больше {kb} КБ, правка не сохранена",
+        "The note is larger than {kb} KB, the change was not saved",
+    ),
+    ("Заметка не сохранилась: {e}", "The note was not saved: {e}"),
+    (
+        "В заметку пока можно добавить только текст",
+        "Only text can be added to a note for now",
+    ),
+    ("Этой заметки уже нет", "This note no longer exists"),
+    (
+        "В истории ещё нет скопированного текста",
+        "There is no copied text in the history yet",
+    ),
+    (
         "На сервере уже {max} заметок группы, больше нельзя: заметка осталась только здесь",
         "The group already has {max} notes on the server, the limit: the note stays on this device only",
     ),
@@ -980,4 +998,5 @@ pub static EN: &[(&str, &str)] = &[
     ("отклонено", "declined"),
     ("занято", "busy"),
     ("неверный запрос", "bad request"),
+    ("Другое устройство", "Another device"),
 ];

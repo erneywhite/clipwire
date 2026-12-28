@@ -128,13 +128,11 @@ fn window(app: &AppHandle) -> Option<WebviewWindow> {
 
 /// Зарегистрировать глобальную клавишу из настроек. Старую снимает.
 pub fn register_hotkey(app: &AppHandle) -> Result<(), String> {
-    let hotkey = app
-        .state::<AppState>()
-        .settings
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .popup_hotkey
-        .clone();
+    let (hotkey, note_hotkey) = {
+        let state = app.state::<AppState>();
+        let s = state.settings.lock().unwrap_or_else(|e| e.into_inner());
+        (s.popup_hotkey.clone(), s.note_hotkey.clone())
+    };
     // GNOME на Wayland: то же сочетание — в системные, на `clipwire --popup`.
     #[cfg(target_os = "linux")]
     {
@@ -159,6 +157,21 @@ pub fn register_hotkey(app: &AppHandle) -> Result<(), String> {
         )
     })?;
     tracing::info!("окно вставки: {hotkey}");
+    // shortcut: на Wayland это сочетание в систему не прописывается, там его
+    // назначают руками на `clipwire --note`; сделать, если попросят.
+    if !note_hotkey.is_empty() {
+        gs.on_shortcut(note_hotkey.as_str(), |app, _sc, ev| {
+            if ev.state == ShortcutState::Pressed {
+                show_note(app, None);
+            }
+        })
+        .map_err(|e| {
+            trf(
+                "Сочетание {hotkey} не зарегистрировалось: {e}",
+                &[("hotkey", &note_hotkey), ("e", &e)],
+            )
+        })?;
+    }
     Ok(())
 }
 
@@ -179,8 +192,39 @@ pub fn hide(app: &AppHandle) {
     }
 }
 
+/// Показать окно на вкладке «Заметки»: на заметке `id` или на новой.
+pub fn show_note(app: &AppHandle, id: Option<String>) {
+    show_at(app, Opened { note: true, id });
+}
+
+/// Что показать в открытом окне (`popup://opened`).
+#[derive(Clone, Default, serde::Serialize)]
+pub struct Opened {
+    /// Вкладка «Заметки»; иначе история.
+    note: bool,
+    /// Какая заметка; нет — новая.
+    id: Option<String>,
+}
+
+/// Страница окна подписалась на `popup://opened`.
+static PAGE_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Показ, который случился раньше: при запуске с `--note` страница ещё
+/// грузится и событие пропустила бы.
+static MISSED: Mutex<Option<Opened>> = Mutex::new(None);
+
+/// Страница готова; возвращает показ, который она пропустила.
+#[tauri::command]
+pub fn popup_ready() -> Option<Opened> {
+    PAGE_READY.store(true, std::sync::atomic::Ordering::SeqCst);
+    MISSED.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
 /// Показать окно у курсора, прижав к рабочей области монитора под курсором.
 pub fn show(app: &AppHandle) {
+    show_at(app, Opened::default());
+}
+
+fn show_at(app: &AppHandle, opened: Opened) {
     let Some(w) = window(app) else { return };
     let state = app.state::<PopupState>();
 
@@ -306,7 +350,10 @@ pub fn show(app: &AppHandle) {
         });
     }
     tracing::debug!(x, y, w = w_px, h = h_px, "окно вставки показано");
-    let _ = app.emit_to("popup", "popup://opened", ());
+    if !PAGE_READY.load(std::sync::atomic::Ordering::SeqCst) {
+        *MISSED.lock().unwrap_or_else(|e| e.into_inner()) = Some(opened.clone());
+    }
+    let _ = app.emit_to("popup", "popup://opened", opened);
 }
 
 /// Раскрыть или свернуть предпросмотр. Возвращает сторону: "right" или "left".

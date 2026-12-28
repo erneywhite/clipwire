@@ -274,15 +274,37 @@ impl Notes {
 
     /// Живые заметки, последние изменённые первыми.
     pub fn list(&self) -> Vec<View> {
-        let mut out: Vec<View> = self
-            .lock()
+        self.find("", usize::MAX)
+    }
+
+    /// До `limit` живых заметок, где в какой-нибудь строке есть все слова
+    /// `query` без учёта регистра; последние изменённые первыми.
+    pub fn find(&self, query: &str, limit: usize) -> Vec<View> {
+        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        let b = self.lock();
+        let mut found: Vec<(&NoteId, &Rec)> = b
             .notes
             .iter()
             .filter(|(_, r)| !r.mine.deleted)
-            .map(|(id, r)| view(*id, r))
+            .filter(|(_, r)| {
+                words.is_empty()
+                    || r.mine.lines.iter().any(|l| {
+                        let t = l.text.to_lowercase();
+                        words.iter().all(|w| t.contains(w))
+                    })
+            })
             .collect();
-        out.sort_by(|a, b| b.note.at_ms.cmp(&a.note.at_ms).then(a.id.cmp(&b.id)));
-        out
+        found.sort_by(|a, b| b.1.mine.at_ms.cmp(&a.1.mine.at_ms).then(a.0.cmp(b.0)));
+        found
+            .into_iter()
+            .take(limit)
+            .map(|(id, r)| view(*id, r))
+            .collect()
+    }
+
+    /// Чьим именем подписываются правки; без группы — нули.
+    pub fn device(&self) -> DeviceId {
+        self.lock().device
     }
 
     /// Живая заметка.
@@ -311,10 +333,10 @@ impl Notes {
         self.commit(&mut b, id, rec)
     }
 
-    /// Сохранить правку из редактора. `seen` — версия, которую редактор
-    /// показывал: если заметку тем временем поменяли с другого устройства,
+    /// Сохранить правку из редактора. `seen` — строки, с которых редактор
+    /// начал правку: если заметку тем временем поменяли с другого устройства,
     /// правка сливается. Возвращает то, что получилось.
-    pub fn save(&self, id: &NoteId, seen: &Note, lines: Vec<Line>) -> Result<View> {
+    pub fn save(&self, id: &NoteId, seen: &[Line], lines: Vec<Line>) -> Result<View> {
         let mut b = self.lock();
         let device = b.device;
         let cur = b.notes.get(id).context("заметки уже нет")?.clone();
@@ -324,12 +346,16 @@ impl Notes {
             at_ms: crate::history::now_ms(),
             seq: cur.mine.seq,
             device,
-            ext: seen.ext.clone(),
+            ext: cur.mine.ext.clone(),
         };
-        let mine = if cur.mine.same_content(seen) {
+        let mine = if !cur.mine.deleted && cur.mine.lines == seen {
             mine
         } else {
-            merge(Some(seen), &mine, &cur.mine)?
+            let base = Note {
+                lines: seen.to_vec(),
+                ..mine.clone()
+            };
+            merge(Some(&base), &mine, &cur.mine)?
         };
         if mine.same_content(&cur.mine) {
             return Ok(view(*id, &cur));
@@ -664,7 +690,7 @@ mod tests {
         assert_eq!((id, rev), (v.id, 0));
 
         // Пока ответа нет, человек пишет дальше: новая правка уйдёт потом.
-        n.save(&id, &v.note, vec![line(1, "ab")]).unwrap();
+        n.save(&id, &v.note.lines, vec![line(1, "ab")]).unwrap();
         assert!(n.accepted(&id, 1, sent));
         assert_eq!(n.cursor(), 1);
         let (_, rev, second) = out(&n).remove(0);
@@ -685,15 +711,26 @@ mod tests {
         let n = Notes::open(&t.0).unwrap();
         let id = NoteId([1; 16]);
         n.page(E, vec![incoming(id, 1, note(1, &[(1, "a")]))]);
-        let seen = n.get(&id).unwrap().note;
+        let seen = n.get(&id).unwrap().note.lines;
         n.broadcast(incoming(id, 2, note(2, &[(1, "a"), (2, "там")])));
         n.save(&id, &seen, vec![line(1, "здесь")]).unwrap();
         assert_eq!(texts(&n, &id), ["здесь", "там"]);
         // Сохранение без изменений ничего не отправляет.
         let v = n.get(&id).unwrap();
         let before = out(&n);
-        n.save(&id, &v.note, v.note.lines.clone()).unwrap();
+        n.save(&id, &v.note.lines, v.note.lines.clone()).unwrap();
         assert_eq!(out(&n), before);
+
+        // Удалили на другом устройстве: без правок здесь заметка пропадает,
+        // с правкой возвращается.
+        let seen = v.note.lines.clone();
+        n.delete(&id).unwrap();
+        assert!(n.save(&id, &seen, seen.clone()).unwrap().note.deleted);
+        assert!(n.list().is_empty());
+        n.save(&id, &seen, vec![line(1, "Нужна ещё")]).unwrap();
+        assert_eq!(texts(&n, &id), ["Нужна ещё"]);
+        assert_eq!(n.find("ещё НУЖНА", 5).len(), 1);
+        assert!(n.find("нужна там", 5).is_empty());
     }
 
     #[test]
@@ -784,7 +821,7 @@ mod tests {
         let n = Notes::open(&t.0).unwrap();
         let v = n.create(vec![line(1, "a")]).unwrap();
         let big = vec![line(1, &"x".repeat(MAX_NOTE_BYTES))];
-        assert!(n.save(&v.id, &v.note, big.clone()).is_err());
+        assert!(n.save(&v.id, &v.note.lines, big.clone()).is_err());
         assert!(n.create(big).is_err());
         assert_eq!(n.list().len(), 1);
         assert_eq!(texts(&n, &v.id), ["a"]);

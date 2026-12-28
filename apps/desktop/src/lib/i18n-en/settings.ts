@@ -413,5 +413,8 @@ const en: Record<string, string> = {
   "Нет связи с сервером": "No connection to the server",
   "Устройство удалено, но ключ администратора сервера не сменился: {e}. Смените его в разделе «Сервер».": "The device was removed, but the server admin key was not changed: {e}. Change it in the Server section.",
   "Меняю ключ администратора сервера…": "Changing the server admin key…",
+
+  'Убрать': 'Remove',
+  'Не назначено': 'Not set',
 }
 export default en

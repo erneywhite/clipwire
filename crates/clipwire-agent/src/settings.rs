@@ -66,6 +66,8 @@ pub struct Settings {
     pub popup_height: u32,
     /// Сочетание для окна вставки в формате плагина global-shortcut.
     pub popup_hotkey: String,
+    /// Общесистемное сочетание «Новая заметка»; пусто — не назначено.
+    pub note_hotkey: String,
     /// Звук, когда в историю попадает новое: скопированное здесь или
     /// пришедшее с другого устройства. Имя поля прежнее, смысл шире.
     pub sound_on_receive: bool,
@@ -424,6 +426,7 @@ impl Default for Settings {
             popup_width: 380,
             popup_height: 520,
             popup_hotkey: default_hotkey().into(),
+            note_hotkey: String::new(),
             sound_on_receive: true,
             sound_on_paste: false,
             link_previews: true,

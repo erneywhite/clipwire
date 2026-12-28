@@ -42,6 +42,7 @@ Found a bug or have an idea? Tell about it in [Issues](https://github.com/erneyw
 
 - [Getting started](#getting-started)
 - [Paste window](#paste-window)
+- [Notes](#notes)
 - [Exclusions](#exclusions)
 - [What gets synced](#what-gets-synced)
 - [Image editor](#image-editor)
@@ -156,8 +157,9 @@ On macOS use Cmd instead of Ctrl in the shortcuts below.
 | Ctrl+R | add or edit the note of a pinned entry (Enter saves, Esc cancels) |
 | Ctrl+E | edit an image |
 | Delete (⌘⌫ on macOS) with an empty search, Shift+Delete, the bin icon in a row | delete from history; on a pinned entry, first a choice of what to do |
-| Right click, Menu key, Shift+F10 | entry menu: paste, preview, edit, pin, note, delete |
-| Tab | switch between History and Pinned |
+| Right click, Menu key, Shift+F10 | entry menu: paste, preview, edit, add to a note, pin, pin note, delete |
+| Tab | History, then Pinned, then Notes |
+| Ctrl+N | new note |
 | Alt+Left, Alt+Right, the icons next to the tabs | filter: text, links, images, files |
 | Typing | search |
 
@@ -288,6 +290,34 @@ portal (the desktop may ask to confirm once). On Sway, which has none of these, 
 **Empty windows.** In some virtual machines (VirtualBox, VMware) and on some NVIDIA drivers
 WebKitGTK draws a window without content. Clipwire turns off its DMA-BUF renderer at start to
 avoid that; set `WEBKIT_DISABLE_DMABUF_RENDERER=0` to keep it on.
+
+## Notes
+
+The third tab of the paste window: a list on the left, an editor on the right. Notes are the same
+on every device in the group and also work offline and without a group. Leaving the group does not
+delete them.
+
+Ctrl+N opens a new note. Under **Keys** you can set a system-wide shortcut that does the same from
+any program (on Wayland, bind the command `clipwire --note` in your system). Typing in the list
+searches, Enter moves to the editor, Esc goes back.
+
+- `[]` and a space at the start of a line, or the **Task** button, make a task with a checkbox.
+  Enter continues the list, an empty task ends it.
+- Light Markdown works: `` `code` ``, `**bold**` (Ctrl+B), `[link](https://…)`. A code block starts
+  with three backticks and Enter. The line with the cursor shows its source text. Ctrl+click opens
+  a link (Cmd+click on macOS).
+- **Add to note** in the entry menu, or **From clipboard** under the note, adds copied text. Double
+  click it to paste it into the previous window.
+- **Detach note** shows the note in a small window that stays on top. It comes back in the same place
+  after Clipwire restarts.
+
+If two devices change the same note while offline, the changes are merged line by line. When both
+changed the same line, both versions stay, the second one marked with its device.
+
+Notes are encrypted with the group key; the server sees only how many there are, their size and
+when they change. A note can be up to 256 KB. Syncing needs a server with protocol `clipwire/14`;
+with an older one notes stay on the device. There are no images, files or reminders yet. AI tools
+cannot see notes.
 
 ## Exclusions
 

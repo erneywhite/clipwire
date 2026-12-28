@@ -8,6 +8,7 @@ import Popup from './popup/Popup.svelte'
 import Preview from './settings/Preview.svelte'
 import Editor from './editor/Editor.svelte'
 import Consent from './consent/Consent.svelte'
+import Sticky from './notes/Sticky.svelte'
 import './styles/base.css'
 
 // Это приложение, а не браузер: своё контекстное меню только в полях ввода,
@@ -17,7 +18,7 @@ document.addEventListener('contextmenu', (e) => {
   // Меню «вырезать/копировать/вставить» — только в текстовых полях; у ползунков,
   // переключателей и остального интерфейса меню нет.
   const textual = t?.closest(
-    'textarea, input:not([type=range]):not([type=checkbox]):not([type=radio]):not([type=button])',
+    '[contenteditable=true], textarea, input:not([type=range]):not([type=checkbox]):not([type=radio]):not([type=button])',
   )
   if (!textual) e.preventDefault()
 })
@@ -54,7 +55,7 @@ listen<AppSettings>('clipwire://settings-changed', (e) => {
 // Одна сборка фронтенда на все окна: что рисовать, решает метка окна.
 const label = getCurrentWindow().label
 const target = document.getElementById('app')!
-const view = { popup: Popup, preview: Preview, editor: Editor, consent: Consent }[label] ?? Settings
+const view = label.startsWith('note-') ? Sticky : ({ popup: Popup, preview: Preview, editor: Editor, consent: Consent }[label] ?? Settings)
 const app = mount(view, { target })
 
 export default app
