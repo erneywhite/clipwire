@@ -1817,6 +1817,12 @@ impl Engine {
         }
         match self.state.invite.group_key.open(sealed) {
             Ok(item) => {
+                // Пришёл, пока шла история входа, и уже был в ней: буфер мог
+                // получить элемент свежее.
+                if self.seen.contains(&item.id) {
+                    self.emit(Event::History(vec![item]));
+                    return;
+                }
                 self.remember(item.id);
                 self.times.mark_received();
                 self.accept(item, FRESH_LIVE)
@@ -2084,17 +2090,23 @@ impl Engine {
     ///
     /// [`Withdrawn`]: crate::service::Withdrawn
     fn drop_withdrawn(&mut self) {
-        let Some(c) = &self.pending else { return };
-        let hash = c.content.hash();
+        if self.pending.as_ref().is_some_and(|c| self.is_withdrawn(c)) {
+            self.discard_pending();
+        }
+    }
+
+    /// Хэш остаётся в списке: то же содержимое может ждать и в `pending`, и в
+    /// канале. Убирает его новое обычное копирование (`Copier::send`).
+    fn is_withdrawn(&self, c: &Outgoing) -> bool {
         let gone = self
             .withdrawn
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(&hash);
+            .contains(&c.content.hash());
         if gone {
             tracing::info!("ждавшее связи скопировали снова без отправки, не отправляю");
-            self.discard_pending();
         }
+        gone
     }
 
     /// Вернуть неотправленный элемент в очередь движка: он уйдёт первым
@@ -2115,6 +2127,14 @@ impl Engine {
         send: &mut iroh::endpoint::SendStream,
         out: Outgoing,
     ) -> Result<()> {
+        // Пока движок подключался, элемент ждал в канале, а не в `pending`.
+        if self.is_withdrawn(&out) {
+            if let (Some(b), Content::Files(files), false) = (&self.blobs, &out.content, out.reused)
+            {
+                b.discard_outbox(files);
+            }
+            return Ok(());
+        }
         let Outgoing {
             content: c,
             ext,
@@ -2771,6 +2791,14 @@ mod tests {
         e.deliver(&lagging);
         let (clip, _) = drain(&mut rx);
         assert_eq!(clip, texts(&[now - 60_000]));
+        // Отдан в истории входа и пришёл ещё раз рассылкой: свежее его в
+        // буфере остаётся.
+        let (mut j, mut jx) = engine(Some(sealed(2, now - 60_000).id));
+        let (x, y) = (sealed(2, now - 2_000), sealed(2, now - 1_000));
+        j.apply_history(vec![(x.clone(), false), (y.clone(), false)]);
+        assert_eq!(drain(&mut jx).0, texts(&[now - 1_000]));
+        j.deliver(&x);
+        assert!(drain(&mut jx).0.is_empty());
         // Повтор того же — не в буфер, курсор назад не идёт.
         e.deliver(&lagging);
         assert!(drain(&mut rx).0.is_empty());

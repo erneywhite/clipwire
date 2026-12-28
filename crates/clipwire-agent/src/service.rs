@@ -873,6 +873,7 @@ impl Service {
                 history.clone(),
                 pins.clone(),
             );
+            let mut cursor = paths.load_cursor();
             rt.spawn(async move {
                 while let Some(ev) = event_rx.recv().await {
                     match ev {
@@ -881,6 +882,7 @@ impl Service {
                             on_event(UiEvent::Status(st));
                         }
                         Event::Cursor(id) => {
+                            cursor = Some(id);
                             if let Err(e) = paths.save_cursor(id) {
                                 tracing::warn!("курсор не сохранился: {e:#}");
                             }
@@ -890,7 +892,7 @@ impl Service {
                             // здесь не трогают ни буфер, ни историю.
                             let take = {
                                 let h = history.lock().unwrap_or_else(|e| e.into_inner());
-                                take_incoming(&h, &item)
+                                take_incoming(&h, &item, cursor)
                             };
                             if !take {
                                 continue;
@@ -1349,7 +1351,19 @@ fn apply_pin_event(
 /// же элемента (сервер может прислать его снова, а у элемента с id из
 /// будущего курсор не двигается), и буфер он уже переписывал; запись к тому
 /// же могли поправить. Нет и для удалённого здесь ([`History::buried`]).
-fn take_incoming(h: &History, item: &Item) -> bool {
+///
+/// Повтор содержимого живёт в истории под id первого копирования, и по id его
+/// не узнать. Поэтому элемент не новее курсора не берётся, если то же
+/// содержимое здесь уже было после его копирования: иначе сервер мог бы
+/// вернуть в буфер старое.
+fn take_incoming(h: &History, item: &Item, cursor: Option<ItemId>) -> bool {
+    if cursor.is_some_and(|c| item.id <= c)
+        && h.seen_at(&item.content.hash())
+            .is_some_and(|ms| ms >= item.created_at_ms as i64)
+    {
+        tracing::info!("то же содержимое уже приходило позже, в буфер не кладу");
+        return false;
+    }
     if h.has_id(item.id) {
         tracing::info!("элемент уже в истории, повтор не кладу в буфер");
         return false;
@@ -2525,7 +2539,7 @@ mod tests {
     fn incoming_repeat_or_deleted_skips_clipboard() {
         let mut h = History::in_memory();
         let item = Item::new(DeviceId([2; 32]), Content::Text("пароль".into()));
-        assert!(take_incoming(&h, &item));
+        assert!(take_incoming(&h, &item, None));
         h.add(Entry {
             id: item.id,
             origin: item.origin,
@@ -2537,15 +2551,31 @@ mod tests {
             ext: Vec::new(),
         })
         .unwrap();
-        assert!(!take_incoming(&h, &item), "повтор того же id");
+        assert!(!take_incoming(&h, &item, None), "повтор того же id");
         h.delete(item.id).unwrap();
-        assert!(!take_incoming(&h, &item), "удалённое вернулось");
+        assert!(!take_incoming(&h, &item, None), "удалённое вернулось");
         let mut again = Item::new(DeviceId([2; 32]), Content::Text("пароль".into()));
         again.created_at_ms = now_ms() as u64 + 60_000;
         assert!(
-            take_incoming(&h, &again),
+            take_incoming(&h, &again, None),
             "новое копирование после удаления"
         );
+        // То же содержимое под другим id: повтор от сервера, а не новое.
+        let first = Item::new(DeviceId([2; 32]), Content::Text("код".into()));
+        let second = Item::new(DeviceId([2; 32]), Content::Text("код".into()));
+        h.add(Entry {
+            id: first.id,
+            origin: first.origin,
+            device_name: String::new(),
+            local: false,
+            content: first.content.clone(),
+            seen_ms: now_ms() + 1000,
+            pinned: false,
+            ext: Vec::new(),
+        })
+        .unwrap();
+        assert!(!take_incoming(&h, &second, Some(second.id)));
+        assert!(take_incoming(&h, &second, Some(first.id)), "новее курсора");
     }
 
     /// Закреп, правленный до удаления записи здесь, её не возвращает;

@@ -1835,9 +1835,9 @@ impl History {
     /// только таблицу `cards`. Нечитаемые строки пропускаются; поправки
     /// (карточки из тел, пометки) отдаются соединению записи после обхода.
     /// `offset` — сколько живых строк пропустить, не расшифровывая (когда
-    /// подходит любая). `false` — часть строк пропущена, потому что карточек,
-    /// которые пришлось открывать по телам, оказалось больше [`MAX_SCAN_BODIES`]:
-    /// по такому обходу нельзя судить, чего в истории нет.
+    /// подходит любая). `false` — часть строк пропущена (карточек, открытых по
+    /// телам, больше [`MAX_SCAN_BODIES`], или тело не прочиталось): по такому
+    /// обходу нельзя судить, чего в истории нет. Строка с чужим ключом не в счёт.
     fn scan(
         &self,
         pinned_only: bool,
@@ -1852,6 +1852,7 @@ impl History {
         );
         let mut fixes = Vec::new();
         let mut budget = MAX_SCAN_BODIES;
+        let mut whole = true;
         let res = (|| -> Result<()> {
             let mut st = self.conn.prepare_cached(&sql)?;
             let mut rows = st.query([sql_limit(offset)])?;
@@ -1864,6 +1865,7 @@ impl History {
                     .as_blob_or_null()?
                     .zip(r.get_ref(4)?.as_blob_or_null()?);
                 let (card, fix) = self.card_of(id, card, r.get_ref(5)?.as_blob()?, &mut budget);
+                whole &= card.is_some() || fix.is_some();
                 fixes.extend(fix);
                 let Some(card) = card else {
                     tracing::debug!("запись истории не читается, пропускаю");
@@ -1881,7 +1883,7 @@ impl History {
         // Поправки — после чтения: пока открыт запрос, соединение записи не
         // пишет, а соединение чтения не пишет вовсе.
         self.queue_fixes(fixes);
-        res.map(|()| budget > 0)
+        res.map(|()| whole)
     }
 
     /// Самая свежая запись с таким ключевым хэшем.
@@ -2491,6 +2493,12 @@ impl History {
     /// Самая свежая запись с этим простым хэшем (`Content::hash`).
     pub fn id_by_hash(&self, hash: &[u8; 32]) -> Option<ItemId> {
         self.id_by_hkey(&self.hkey(hash)).ok().flatten()
+    }
+
+    /// Когда содержимое с этим хэшем последний раз было в буфере.
+    pub fn seen_at(&self, hash: &[u8; 32]) -> Option<i64> {
+        let id = self.id_by_hash(hash)?;
+        self.meta(id).ok().flatten().map(|(seen, _, _)| seen)
     }
 
     /// Закреплённые записи: простой хэш, подпись и время (от новых к старым).
@@ -4899,6 +4907,14 @@ mod tests {
         h.conn
             .execute("UPDATE cards SET seen_ms = 'мусор'", [])
             .unwrap();
+        assert!(h.file_refs().is_err());
+        // Карточки нет, а тело не прочиталось: файлы записи неизвестны.
+        let mut h = History::in_memory();
+        text(&mut h, "запись", 10);
+        h.conn
+            .execute("UPDATE cards SET card = NULL, card_nonce = NULL", [])
+            .unwrap();
+        h.conn.execute("UPDATE entries SET data = 5", []).unwrap();
         assert!(h.file_refs().is_err());
     }
 

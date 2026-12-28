@@ -26,7 +26,13 @@ pub fn get_status(app: AppHandle) -> StatusDto {
 }
 
 #[tauri::command]
-pub fn set_paused(app: AppHandle, state: State<'_, AppState>, paused: bool) {
+pub fn set_paused(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    paused: bool,
+) -> CmdResult<()> {
+    crate::admin::only_settings(&window)?;
     if let Some(s) = state
         .service
         .lock()
@@ -36,6 +42,7 @@ pub fn set_paused(app: AppHandle, state: State<'_, AppState>, paused: bool) {
         s.set_paused(paused);
     }
     publish_status(&app);
+    Ok(())
 }
 
 /// Код приглашения для нового устройства (в нём ключ группы).
@@ -67,7 +74,12 @@ fn ensure_unconfigured(app: &AppHandle) -> CmdResult<()> {
 /// черновике: повтор после обрыва входит в ту же группу, и код не сгорает.
 /// Возвращает код приглашения.
 #[tauri::command]
-pub async fn create_group(app: AppHandle, server_code: String) -> CmdResult<String> {
+pub async fn create_group(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    server_code: String,
+) -> CmdResult<String> {
+    crate::admin::only_settings(&window)?;
     use clipwire_agent::admin::Creation;
     let creation = clipwire_agent::admin::creation_code(server_code.trim())?;
     // Двойной клик или вход параллельно с созданием: второй ждёт первого и
@@ -106,7 +118,12 @@ static SETUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Остальные устройства: войти по коду приглашения.
 #[tauri::command]
-pub async fn join_group(app: AppHandle, invite_code: String) -> CmdResult<()> {
+pub async fn join_group(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    invite_code: String,
+) -> CmdResult<()> {
+    crate::admin::only_settings(&window)?;
     let invite = Invite::decode(&invite_code).map_err(err)?;
     let _busy = SETUP.lock().await;
     ensure_unconfigured(&app)?;

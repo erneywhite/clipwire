@@ -27,8 +27,11 @@
   let warned = false
 
   async function canClose(): Promise<boolean> {
-    if ((await (editor?.flush() ?? true)) || warned) return true
+    const saved = await (editor?.flush() ?? true)
+    if (saved || warned) return true
     warned = true
+    // Окно остаётся, а Rust на закрытие уже забыл его место: вернуть.
+    void api.noteDetach(id)
     info = t('Правка не сохранена. Закрыть ещё раз — потерять её')
     clearTimeout(timer)
     return false
@@ -67,7 +70,7 @@
         if (!(await canClose())) e.preventDefault()
       }),
       win.onFocusChanged(({ payload }) => {
-        if (!payload) void editor?.flush()
+        if (!payload) void editor?.flush().then((saved) => saved && (warned = false))
       }),
     ]
     return () => off.forEach((p) => p.then((f) => f()))

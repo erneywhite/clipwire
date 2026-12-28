@@ -443,7 +443,8 @@ pub async fn ai_log(app: AppHandle, limit: usize) -> Vec<AiLogEntry> {
 }
 
 #[tauri::command]
-pub fn ai_log_clear(app: AppHandle) -> Result<(), String> {
+pub fn ai_log_clear(window: tauri::WebviewWindow, app: AppHandle) -> Result<(), String> {
+    crate::admin::only_settings(&window)?;
     app.state::<AppState>()
         .history
         .lock()

@@ -114,7 +114,11 @@ pub struct CacheCleared {
 /// «Очистить кэш скачанного»: удалить всё, кроме того, что качается сейчас.
 /// Записи истории остаются, их файлы скачаются заново при вставке.
 #[tauri::command]
-pub async fn cache_clear(app: AppHandle) -> Result<CacheCleared, String> {
+pub async fn cache_clear(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<CacheCleared, String> {
+    crate::admin::only_settings(&window)?;
     let state = app.state::<AppState>();
     let busy = busy(&state);
     let dir = clipwire_agent::blobs::files_dir(&state.paths.dir);

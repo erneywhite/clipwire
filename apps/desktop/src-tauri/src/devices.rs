@@ -568,7 +568,8 @@ pub async fn group_rekey_accept(window: WebviewWindow, app: AppHandle) -> CmdRes
 /// «Это не я»: новый ключ выбросить, устройство пометить исключённым. Дальше
 /// как после `Excluded`: выйти из группы или попробовать снова.
 #[tauri::command]
-pub async fn group_rekey_decline(app: AppHandle) -> CmdResult<()> {
+pub async fn group_rekey_decline(window: tauri::WebviewWindow, app: AppHandle) -> CmdResult<()> {
+    crate::admin::only_settings(&window)?;
     let declined = devices::decline_offer(&app.state::<AppState>().paths);
     crate::stop_service(&app).await;
     let started = crate::start_service(&app);

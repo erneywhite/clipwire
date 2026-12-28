@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "note",
+  "description": "Откреплённая заметка закрывает себя сама, когда правка дописана",
+  "windows": ["note-*"],
+  "permissions": ["core:window:allow-destroy"]
+}
