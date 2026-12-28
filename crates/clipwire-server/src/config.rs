@@ -157,6 +157,12 @@ pub struct Guards {
     /// Сколько места под записи закрепов на весь сервер (все группы, без
     /// файлов: файлы закрепов считает `CLIPWIRE_BLOB_TOTAL_QUOTA`).
     pub pin_total_bytes: u64,
+    /// Сколько заметок может быть у группы вместе с недавно удалёнными.
+    pub note_max: u64,
+    /// Сколько места под заметки на группу.
+    pub note_bytes: u64,
+    /// Сколько места под заметки на весь сервер.
+    pub note_total_bytes: u64,
     /// Предел скорости, с которой relay читает данные от одного клиента,
     /// байт в секунду; 0 — без предела. Касается и соединения самого сервера
     /// с relay: всё, что сервер отдаёт через relay, идёт с этой скоростью.
@@ -188,6 +194,9 @@ impl Default for Guards {
             pin_bytes: 2 * 1024 * 1024 * 1024,
             pin_records: 20_000,
             pin_total_bytes: 4 * 1024 * 1024 * 1024,
+            note_max: 10_000,
+            note_bytes: 64 * 1024 * 1024,
+            note_total_bytes: 1024 * 1024 * 1024,
             relay_rate: 16 * 1024 * 1024,
             relay_guests: 32,
         }
@@ -218,6 +227,9 @@ impl Guards {
             pin_bytes: parse("CLIPWIRE_PIN_BYTES", d.pin_bytes)?,
             pin_records: parse("CLIPWIRE_PIN_RECORDS", d.pin_records)?,
             pin_total_bytes: parse("CLIPWIRE_PIN_TOTAL_BYTES", d.pin_total_bytes)?,
+            note_max: parse("CLIPWIRE_NOTE_MAX", d.note_max)?,
+            note_bytes: parse("CLIPWIRE_NOTE_BYTES", d.note_bytes)?,
+            note_total_bytes: parse("CLIPWIRE_NOTE_TOTAL_BYTES", d.note_total_bytes)?,
             relay_rate: parse("CLIPWIRE_RELAY_RATE", d.relay_rate)?,
             relay_guests: parse("CLIPWIRE_RELAY_GUESTS", d.relay_guests)?,
         })

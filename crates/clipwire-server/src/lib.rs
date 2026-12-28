@@ -7,6 +7,7 @@ mod blobs;
 pub mod config;
 mod devices;
 mod hub;
+mod notes;
 mod pins;
 mod relay;
 mod session;
@@ -352,6 +353,13 @@ pub async fn start_with(config: &Config, guards: &Guards) -> Result<Running> {
                     Ok(0) => {}
                     Ok(n) => tracing::info!("удалено давно снятых закрепов: {n}"),
                     Err(e) => tracing::warn!("очистка снятых закрепов не удалась: {e:#}"),
+                }
+                let deleted_before =
+                    session::now_ms() - store::NOTE_DELETED_KEEP.as_millis() as i64;
+                match shared.store.purge_deleted_notes(deleted_before) {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!("убрано записей о давно удалённых заметках: {n}"),
+                    Err(e) => tracing::warn!("очистка удалённых заметок не удалась: {e:#}"),
                 }
                 let invites_before = session::now_ms() - store::INVITE_KEEP.as_millis() as i64;
                 match shared.store.purge_invites(invites_before) {

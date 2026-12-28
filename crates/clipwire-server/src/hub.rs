@@ -33,6 +33,7 @@ fn payload_len(msg: &ServerMsg) -> usize {
             ServerMsg::GroupConfig(Some(c)) => c.len(),
             ServerMsg::Deleted(note) => note.len(),
             ServerMsg::Pinned(rec) => rec.state.len() + rec.content.as_ref().map_or(0, Vec::len),
+            ServerMsg::NoteChanged(rec) => rec.body.len(),
             _ => 0,
         }
 }
@@ -120,6 +121,8 @@ struct Member {
     devices_sub: Arc<AtomicBool>,
     /// Соединение по `clipwire/8`: знает `Pinned`.
     pins_sub: Arc<AtomicBool>,
+    /// Соединение по `clipwire/14`: знает `NoteChanged`.
+    notes_sub: Arc<AtomicBool>,
 }
 
 type Groups = HashMap<GroupId, HashMap<u64, Member>>;
@@ -143,6 +146,7 @@ pub struct Registration<'a> {
     deletes_sub: Arc<AtomicBool>,
     devices_sub: Arc<AtomicBool>,
     pins_sub: Arc<AtomicBool>,
+    notes_sub: Arc<AtomicBool>,
 }
 
 impl Registration<'_> {
@@ -164,6 +168,11 @@ impl Registration<'_> {
     /// Соединение знает `Pinned` (`clipwire/8`).
     pub fn subscribe_pins(&self) {
         self.pins_sub.store(true, Ordering::Relaxed);
+    }
+
+    /// Соединение знает `NoteChanged` (`clipwire/14`).
+    pub fn subscribe_notes(&self) {
+        self.notes_sub.store(true, Ordering::Relaxed);
     }
 }
 
@@ -196,6 +205,7 @@ impl Hub {
         let deletes_sub = Arc::new(AtomicBool::new(false));
         let devices_sub = Arc::new(AtomicBool::new(false));
         let pins_sub = Arc::new(AtomicBool::new(false));
+        let notes_sub = Arc::new(AtomicBool::new(false));
         self.lock().entry(group).or_default().insert(
             id,
             Member {
@@ -206,6 +216,7 @@ impl Hub {
                 deletes_sub: deletes_sub.clone(),
                 devices_sub: devices_sub.clone(),
                 pins_sub: pins_sub.clone(),
+                notes_sub: notes_sub.clone(),
             },
         );
         Registration {
@@ -217,6 +228,7 @@ impl Hub {
             deletes_sub,
             devices_sub,
             pins_sub,
+            notes_sub,
         }
     }
 
@@ -276,6 +288,13 @@ impl Hub {
     /// устройство догонит его по `PinsSince` при следующем входе.
     pub fn broadcast_pins(&self, group: &GroupId, except: u64, msg: ServerMsg) -> usize {
         self.send_to(group, except, msg, |m| m.pins_sub.load(Ordering::Relaxed))
+    }
+
+    /// То же, но только соединениям по `clipwire/14`
+    /// ([`Registration::subscribe_notes`]). Потерянное при полной очереди
+    /// устройство догонит по `NotesSince`.
+    pub fn broadcast_notes(&self, group: &GroupId, except: u64, msg: ServerMsg) -> usize {
+        self.send_to(group, except, msg, |m| m.notes_sub.load(Ordering::Relaxed))
     }
 
     /// Сообщить соединениям по `clipwire/6`, кроме `except`, что устройства

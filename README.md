@@ -1050,6 +1050,9 @@ app without restarting the container.
 | `CLIPWIRE_PIN_BYTES`\* | `2147483648` | space for a group's pins (2 GiB): encrypted pinned entries, the records of removed pins and the files of pinned entries. Every record (removed ones too) also costs 192 bytes and every file in a pin's list 224 bytes, the size of the database rows, even if the file is not on the server yet. Those files don't count toward `CLIPWIRE_BLOB_QUOTA`. A file uploaded for a pin is deleted right after the pin is removed; a file that was ordinary before pinning counts toward `CLIPWIRE_BLOB_QUOTA` again |
 | `CLIPWIRE_PIN_RECORDS`\* | `20000` | how many pin records one group can keep, removed pins included; a new pin over the limit is refused |
 | `CLIPWIRE_PIN_TOTAL_BYTES`\* | `4294967296` | space for the pin records of all groups together (4 GiB), without files: those count toward `CLIPWIRE_BLOB_TOTAL_QUOTA` |
+| `CLIPWIRE_NOTE_MAX` | `10000` | how many notes one group can keep on the server, recently deleted ones included |
+| `CLIPWIRE_NOTE_BYTES` | `67108864` | space for a group's encrypted notes (64 MiB); every note also costs 192 bytes, the size of its database row |
+| `CLIPWIRE_NOTE_TOTAL_BYTES` | `1073741824` | space for the notes of all groups together (1 GiB) |
 | `CLIPWIRE_RELAY_RATE` | `16777216` | how fast the relay reads from one client, bytes per second (16 MiB/s); `0` means no limit. It also applies to the server's own relay connection, so everything the server sends through the relay is capped at this rate; direct UDP connections are not affected |
 | `CLIPWIRE_RELAY_GUESTS` | `32` | how many relay connections devices the server does not know as group members may hold at once: new devices before they join and devices removed by a key change. Members always get through |
 

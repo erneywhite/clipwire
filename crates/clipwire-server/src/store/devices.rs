@@ -275,6 +275,7 @@ impl Store {
                 "deletes",
                 "pins",
                 "pin_blobs",
+                "notes",
             ] {
                 tx.execute(
                     &format!("DELETE FROM {table} WHERE group_id = ?1"),

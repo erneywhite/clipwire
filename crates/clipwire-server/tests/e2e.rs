@@ -1854,3 +1854,115 @@ async fn pinned_file_outlives_ttl() -> Result<()> {
     assert_eq!(expect_fail(&mut s).await?, BlobFail::NotFound);
     Ok(())
 }
+
+/// Заметка: правка доходит до `clipwire/14` и не доходит до `clipwire/13`,
+/// устаревший `base_rev` получает текущую запись, слияние проходит со второго
+/// раза, а позднее устройство забирает итог через `NotesSince`.
+#[tokio::test]
+async fn notes_merge_between_devices() -> Result<()> {
+    use clipwire_core::note::{Line, kind, merge};
+    use clipwire_core::proto::{ALPN_13, ALPN_14, NoteFail};
+    use clipwire_core::{Note, NoteId};
+    let (server, relay) = start_server().await?;
+    let info = server.info.clone();
+    let key = GroupKey::generate()?;
+    let mut a = Client::connect_alpn(&info, &relay, ALPN_14).await?;
+    a.join(&key).await?;
+    let mut b = Client::connect_alpn(&info, &relay, ALPN_14).await?;
+    b.join(&key).await?;
+    let mut old = Client::connect_alpn(&info, &relay, ALPN_13).await?;
+    old.join(&key).await?;
+
+    let id = NoteId::random()?;
+    let set = |note: &Note, base_rev| -> Result<ClientMsg> {
+        Ok(ClientMsg::NoteSet {
+            note_id: id,
+            base_rev,
+            live: !note.deleted,
+            body: key.seal_note(&id, note)?,
+        })
+    };
+    let base = Note {
+        lines: vec![Line::new(kind::TASK, "плед")?],
+        deleted: false,
+        at_ms: 1,
+        seq: 1,
+        device: a.device,
+        ext: vec![],
+    };
+    write_msg(&mut a.send, &set(&base, 0)?).await?;
+    assert_eq!(
+        a.next_pin().await?,
+        ServerMsg::NoteAccepted {
+            note_id: id,
+            rev: 1
+        }
+    );
+    let ServerMsg::NoteChanged(rec) = b.next_pin().await? else {
+        panic!("ждали NoteChanged");
+    };
+    assert_eq!(key.open_note(&id, &rec.body)?, base);
+
+    // Оба правят первую версию: A ставит галку, B дописывает пункт.
+    let mut mine = base.clone();
+    (mine.seq, mine.lines[0].done) = (2, true);
+    write_msg(&mut a.send, &set(&mine, 1)?).await?;
+    assert!(matches!(
+        a.next_pin().await?,
+        ServerMsg::NoteAccepted { rev: 2, .. }
+    ));
+    assert!(matches!(b.next_pin().await?, ServerMsg::NoteChanged(_)));
+    let mut other = base.clone();
+    (other.seq, other.device) = (2, b.device);
+    other.lines.push(Line::new(kind::TASK, "настолка")?);
+    write_msg(&mut b.send, &set(&other, 1)?).await?;
+    let ServerMsg::NoteRejected {
+        current: Some(cur), ..
+    } = b.next_pin().await?
+    else {
+        panic!("ждали NoteRejected");
+    };
+    let merged = merge(Some(&base), &other, &key.open_note(&id, &cur.body)?)?;
+    write_msg(&mut b.send, &set(&merged, cur.rev)?).await?;
+    assert!(matches!(
+        b.next_pin().await?,
+        ServerMsg::NoteAccepted { rev: 3, .. }
+    ));
+
+    let mut late = Client::connect_alpn(&info, &relay, ALPN_14).await?;
+    late.join(&key).await?;
+    write_msg(&mut late.send, &ClientMsg::NotesSince { rev: 0 }).await?;
+    let ServerMsg::Notes { records, more, .. } = late.next_pin().await? else {
+        panic!("ждали Notes");
+    };
+    assert_eq!((records.len(), more), (1, false));
+    let got = key.open_note(&id, &records[0].body)?;
+    assert!(got.lines[0].done);
+    assert_eq!(got.lines[1].text, "настолка");
+
+    // Слишком большая заметка: отказ, соединение живо.
+    let big = ClientMsg::NoteSet {
+        note_id: id,
+        base_rev: 3,
+        live: true,
+        body: vec![0; clipwire_core::note::MAX_NOTE_BYTES + 1],
+    };
+    write_msg(&mut b.send, &big).await?;
+    assert!(matches!(
+        b.next_pin().await?,
+        ServerMsg::NoteFailed {
+            reason: NoteFail::TooLarge { .. },
+            ..
+        }
+    ));
+    write_msg(&mut b.send, &ClientMsg::GetNoteStats).await?;
+    assert!(matches!(b.next_pin().await?, ServerMsg::NoteStats(s) if s.notes == 1));
+
+    // Старое соединение про заметки не слышало: первым приходит ответ на его
+    // запрос. А само прислать `clipwire/14` не может.
+    write_msg(&mut old.send, &ClientMsg::GetPinStats).await?;
+    assert!(matches!(old.next_pin().await?, ServerMsg::PinStats(_)));
+    write_msg(&mut old.send, &ClientMsg::NotesSince { rev: 0 }).await?;
+    assert!(!matches!(old.next_pin().await, Ok(ServerMsg::Notes { .. })));
+    Ok(())
+}

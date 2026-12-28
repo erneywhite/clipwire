@@ -13,7 +13,7 @@ use clipwire_core::delete::MAX_DELETE_BYTES;
 use clipwire_core::proto::io::{IoError, read_msg, read_msg_limited, write_msg};
 use clipwire_core::proto::{
     ClientMsg, ServerMsg, knows_admin, knows_deletes, knows_devices_changed, knows_group_admins,
-    knows_group_invites, knows_pins, knows_server_info,
+    knows_group_invites, knows_notes, knows_pins, knows_server_info,
 };
 use clipwire_core::storage::MAX_CONFIG_BYTES;
 use clipwire_core::{DeviceId, GroupId, ItemId, JoinSecret, SealedItem};
@@ -76,6 +76,8 @@ pub struct Limits {
     pub group_idle: Duration,
     pub rotated_keep: Duration,
     pub pin_quota: crate::store::PinQuota,
+    /// Пределы заметок.
+    pub note_quota: crate::store::NoteQuota,
 }
 
 impl Limits {
@@ -101,6 +103,11 @@ impl Limits {
                 max_bytes: guards.pin_bytes,
                 max_records: guards.pin_records,
                 max_total_bytes: guards.pin_total_bytes,
+            },
+            note_quota: crate::store::NoteQuota {
+                max_records: guards.note_max,
+                max_bytes: guards.note_bytes,
+                max_total_bytes: guards.note_total_bytes,
             },
         }
     }
@@ -468,6 +475,10 @@ async fn serve(
     if knows_pins(conn.alpn()) {
         reg.subscribe_pins();
     }
+    // Заметки — так же, через `NotesSince`.
+    if knows_notes(conn.alpn()) {
+        reg.subscribe_notes();
+    }
     if knows_deletes(conn.alpn()) {
         reg.subscribe_deletes();
         for note in shared.store.deletes(&group, not_before)? {
@@ -496,8 +507,8 @@ async fn serve(
             msg = read_msg::<_, ClientMsg>(&mut recv) => {
                 let msg = msg?;
                 // В незавершённой группе смены ключа — только то, что нужно
-                // для смены ключа: карточка, настройки и закрепы группы (их
-                // агент перешифровывает новым ключом до `Rekey`), списки.
+                // для смены ключа: карточка, настройки, закрепы и заметки
+                // группы (их агент перешифровывает новым ключом до `Rekey`), списки.
                 // Элементы и записки об удалении — нет: иначе такая группа
                 // была бы хранилищем вне предела групп. Файлы отсекает
                 // `BlobBegin::Pending`.
@@ -705,6 +716,31 @@ async fn serve(
                         };
                         send_msg(&mut send, &ServerMsg::PinStats(stats)).await?;
                     }
+                    Some(ClientMsg::NoteSet { note_id, base_rev, live, body }) => {
+                        need_notes_alpn(conn)?;
+                        let w = crate::store::NoteWrite { note_id, base_rev, live, body: &body };
+                        if let Some(reply) = crate::notes::set(shared, &group, reg.id, &w)? {
+                            send_msg(&mut send, &reply).await?;
+                        }
+                    }
+                    Some(ClientMsg::NotesSince { rev }) => {
+                        need_notes_alpn(conn)?;
+                        let epoch = shared.store.pin_epoch(&group)?;
+                        let (records, more) = shared.store.notes_since(&group, rev)?;
+                        send_msg(&mut send, &ServerMsg::Notes { epoch, records, more }).await?;
+                    }
+                    Some(ClientMsg::GetNoteStats) => {
+                        need_notes_alpn(conn)?;
+                        let (notes, bytes) = shared.store.note_stats(&group)?;
+                        let q = shared.limits().note_quota;
+                        let stats = clipwire_core::proto::NoteStats {
+                            notes,
+                            bytes,
+                            max_notes: q.max_records,
+                            max_bytes: q.max_bytes,
+                        };
+                        send_msg(&mut send, &ServerMsg::NoteStats(stats)).await?;
+                    }
                     Some(ClientMsg::GetStats) => {
                         let mut stats = shared.store.group_stats(&group, shared.not_before_ms())?;
                         stats.quota = shared.limits().blob_quota;
@@ -779,6 +815,14 @@ impl PendingGroup {
 fn need_admin_alpn(conn: &Connection) -> Result<()> {
     if !knows_admin(conn.alpn()) {
         bail!("сообщение clipwire/9 по старому протоколу");
+    }
+    Ok(())
+}
+
+/// Сообщения `clipwire/14` (заметки) по старому ALPN.
+fn need_notes_alpn(conn: &Connection) -> Result<()> {
+    if !knows_notes(conn.alpn()) {
+        bail!("сообщение clipwire/14 по старому протоколу");
     }
     Ok(())
 }
