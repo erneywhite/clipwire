@@ -9,6 +9,8 @@ mod editor;
 mod file_proto;
 mod files;
 mod link;
+#[cfg(target_os = "linux")]
+mod linux_window;
 mod mcp;
 pub mod mcp_bridge;
 mod notes;
@@ -709,34 +711,6 @@ pub fn move_to(w: &tauri::WebviewWindow, scale: f64, x: i32, y: i32) {
     } else {
         w.set_position(p)
     };
-    #[cfg(target_os = "linux")]
-    move_again(w, p);
-}
-
-/// GTK меняет размер окна позже, чем просит о месте, и оконный менеджер
-/// прижимает к экрану окно ещё старого размера. Повторить, когда новый размер
-/// уже дошёл; следующая просьба отменяет прежнюю.
-#[cfg(target_os = "linux")]
-fn move_again(w: &tauri::WebviewWindow, p: tauri::PhysicalPosition<i32>) {
-    static LAST: Mutex<std::collections::BTreeMap<String, u64>> =
-        Mutex::new(std::collections::BTreeMap::new());
-    let last = || LAST.lock().unwrap_or_else(|e| e.into_inner());
-    let turn = {
-        let mut l = last();
-        let n = l.entry(w.label().to_string()).or_default();
-        *n += 1;
-        *n
-    };
-    let w = w.clone();
-    std::thread::spawn(move || {
-        for ms in [60, 120] {
-            std::thread::sleep(std::time::Duration::from_millis(ms));
-            if last().get(w.label()) != Some(&turn) {
-                return;
-            }
-            let _ = w.set_position(p);
-        }
-    });
 }
 
 /// Размер окна в пикселях монитора с масштабом `scale`, см. [`move_to`].
@@ -753,6 +727,12 @@ pub fn resize_to(w: &tauri::WebviewWindow, scale: f64, width: u32, height: u32) 
 /// место ставится последним. На Windows последним размер: при переходе на
 /// монитор с другим масштабом система меняет его сама.
 pub fn place_window(w: &tauri::WebviewWindow, scale: f64, at: (i32, i32), size: (u32, u32)) {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = scale;
+        linux_window::place(w, at, size, false);
+    }
+    #[cfg(not(target_os = "linux"))]
     if cfg!(target_os = "macos") {
         resize_to(w, scale, size.0, size.1);
         move_to(w, scale, at.0, at.1);

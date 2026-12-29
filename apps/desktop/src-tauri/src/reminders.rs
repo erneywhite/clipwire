@@ -381,17 +381,13 @@ pub fn reminders_fit(window: tauri::WebviewWindow, height: f64) -> Result<(), St
         cfg!(target_os = "macos"),
     );
     let err = |e: tauri::Error| e.to_string();
-    // GTK не делает окно неизменяемого размера ниже 200 px, и под одним
-    // напоминанием оставалась пустая полоса: размер держат границы.
     #[cfg(target_os = "linux")]
+    crate::linux_window::place(&window, (p.0, p.1), (p.2, p.3), true);
+    #[cfg(not(target_os = "linux"))]
     {
-        let size = tauri::PhysicalSize::new(p.2, p.3);
-        let _ = window.set_resizable(true);
-        let _ = window.set_min_size(Some(size));
-        let _ = window.set_max_size(Some(size));
+        crate::resize_to(&window, scale, p.2, p.3);
+        crate::move_to(&window, scale, p.0, p.1);
     }
-    crate::resize_to(&window, scale, p.2, p.3);
-    crate::move_to(&window, scale, p.0, p.1);
     if !window.is_visible().unwrap_or(false) {
         // Перед самым показом: на Windows этот вызов сам показывает окно.
         let _ = window.set_content_protected(crate::hide_from_capture(window.app_handle()));

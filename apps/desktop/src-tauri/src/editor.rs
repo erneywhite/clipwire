@@ -73,8 +73,13 @@ pub async fn editor_open(app: AppHandle, id: String) -> Result<(), String> {
         let (ww, wh) = ((aw * SHARE) as i32, (ah * SHARE) as i32);
         let x = area.position.x + (aw as i32 - ww) / 2;
         let y = area.position.y + (ah as i32 - wh) / 2;
-        crate::resize_to(&w, m.scale_factor(), ww as u32, wh as u32);
-        crate::move_to(&w, m.scale_factor(), x, y);
+        let size = (ww as u32, wh as u32);
+        if cfg!(target_os = "linux") {
+            crate::place_window(&w, m.scale_factor(), (x, y), size);
+        } else {
+            crate::resize_to(&w, m.scale_factor(), size.0, size.1);
+            crate::move_to(&w, m.scale_factor(), x, y);
+        }
     } else {
         let _ = w.center();
     }

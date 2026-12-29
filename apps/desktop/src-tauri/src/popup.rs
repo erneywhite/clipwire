@@ -323,11 +323,17 @@ fn show_at(app: &AppHandle, opened: Opened) {
         area_x: ax,
         area_w: aw as u32,
     });
-    crate::resize_to(&w, scale, w_px as u32, h_px as u32);
+    let size = (w_px as u32, h_px as u32);
+    if !cfg!(target_os = "linux") || place == Placement::Center {
+        crate::resize_to(&w, scale, size.0, size.1);
+    }
     match place {
         // Wayland: окно ставит оболочка, просьба лишь подсказка.
         Placement::Center => {
             let _ = w.center();
+        }
+        Placement::Cursor | Placement::Tray if cfg!(target_os = "linux") => {
+            crate::place_window(&w, scale, (x, y), size);
         }
         Placement::Cursor | Placement::Tray => {
             crate::move_to(&w, scale, x, y);
@@ -369,8 +375,12 @@ pub fn popup_preview(app: AppHandle, open: bool) -> String {
         return "right".into();
     };
     if !open {
-        crate::resize_to(&w, b.scale, b.w, b.h);
-        crate::move_to(&w, b.scale, b.x, b.y);
+        if cfg!(target_os = "linux") {
+            crate::place_window(&w, b.scale, (b.x, b.y), (b.w, b.h));
+        } else {
+            crate::resize_to(&w, b.scale, b.w, b.h);
+            crate::move_to(&w, b.scale, b.x, b.y);
+        }
         return "right".into();
     }
     let extra = (PREVIEW_WIDTH * b.scale) as i32;
@@ -380,8 +390,13 @@ pub fn popup_preview(app: AppHandle, open: bool) -> String {
     } else {
         ("left", b.x - extra)
     };
-    crate::move_to(&w, b.scale, x.max(b.area_x), b.y);
-    crate::resize_to(&w, b.scale, b.w + extra as u32, b.h);
+    let (x, width) = (x.max(b.area_x), b.w + extra as u32);
+    if cfg!(target_os = "linux") {
+        crate::place_window(&w, b.scale, (x, b.y), (width, b.h));
+    } else {
+        crate::move_to(&w, b.scale, x, b.y);
+        crate::resize_to(&w, b.scale, width, b.h);
+    }
     side.into()
 }
 

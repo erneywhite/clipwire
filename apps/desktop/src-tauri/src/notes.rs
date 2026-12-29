@@ -687,9 +687,9 @@ fn open_window(app: &AppHandle, id: &NoteId, focus: bool) -> CmdResult<()> {
             w: s.width,
             h: s.height,
         };
-        // macOS двигает окно позже, и здесь оно ещё старого размера: потеря
+        // macOS и GTK двигают окно позже, и здесь оно ещё старого размера: потеря
         // фокуса сочла бы новый размер выбором человека.
-        let place = put.filter(|_| cfg!(target_os = "macos")).unwrap_or(real);
+        let place = put.filter(|_| !cfg!(windows)).unwrap_or(real);
         places(app, |l| l.insert(id.hex(), place));
     }
     Ok(())
