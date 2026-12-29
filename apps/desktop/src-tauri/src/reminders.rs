@@ -102,6 +102,21 @@ fn system(choice: Option<bool>) -> bool {
     choice.unwrap_or(auto)
 }
 
+/// Впереди сам Clipwire, и баннер системного уведомления не всплывёт: macOS
+/// молча кладёт уведомления активной программы в Центр уведомлений.
+fn in_front() -> bool {
+    #[cfg(target_os = "macos")]
+    return objc2_app_kit::NSRunningApplication::currentApplication().isActive();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// Показать своё окно вместо системного уведомления. Уже открытое так окно
+/// остаётся до ответа, даже если человек ушёл в другую программу.
+fn instead(any: bool, shown: bool, in_front: impl Fn() -> bool) -> bool {
+    cfg!(target_os = "macos") && any && (shown || in_front())
+}
+
 /// Пора собрать список заново: наступило одно из будущих напоминаний (у
 /// повтора за ним стоит следующее) или часы перевели назад.
 fn stale(keys: &[Key], built: i64, now: i64) -> bool {
@@ -208,7 +223,7 @@ fn tick(app: &AppHandle) -> Duration {
     let nap = st.keys.iter().find(|k| k.fire_ms > now).map_or(NAP, |k| {
         Duration::from_millis((k.fire_ms - now) as u64).min(NAP)
     });
-    if system(s.remind_system) {
+    if system(s.remind_system) && !instead(!act.is_empty(), !st.shown.is_empty(), in_front) {
         // Уведомление живёт само, второй раз о том же не напоминать.
         st.store.hidden.extend(act.iter().map(|k| k.id));
         let had = !std::mem::take(&mut st.shown).is_empty();

@@ -340,7 +340,8 @@ Clipwire was not running appear at the next start. An answer on one device close
 the others once they are online.
 
 Under **General → Reminders** you can switch to system notifications, change the hour for dates
-without a time (9:00 by default), turn the sound off or stop reminders on this device. On Wayland
+without a time (9:00 by default), turn the sound off or stop reminders on this device. macOS does not
+pop up notifications of the app you are in, so while Clipwire itself is in front its own window is shown. On Wayland
 without XWayland system notifications are the default, because a program cannot choose where its
 window goes. The time is local: a task set for 9:00 goes off at 9:00 in the time zone of each
 device. Clipwire has to be running to remind. A device with a version older than reminders keeps
