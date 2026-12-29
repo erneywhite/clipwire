@@ -8,13 +8,14 @@
 //! свою высоту (`reminders_fit`).
 
 use std::collections::BTreeSet;
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use clipwire_agent::history::now_ms;
 use clipwire_agent::i18n::{tr, trf};
-use clipwire_agent::reminders::{self as core, Answer, Key};
+use clipwire_agent::reminders::{self as core, Answer, Id, Key};
 use clipwire_core::note::{Due, line_ext};
 use clipwire_core::{ExtList, NoteId};
 use serde::{Deserialize, Serialize};
@@ -39,7 +40,7 @@ struct Store {
     /// прийти из группы уже со старыми сроками.
     since_ms: i64,
     /// Напоминания, скрытые на этом устройстве.
-    hidden: BTreeSet<Key>,
+    hidden: BTreeSet<Id>,
 }
 
 struct State {
@@ -47,6 +48,9 @@ struct State {
     keys: Vec<Key>,
     /// Заметки или настройки поменялись, `keys` устарели.
     dirty: bool,
+    /// Когда и при каком смещении от UTC собраны `keys`.
+    built_ms: i64,
+    offset: i32,
     /// Что сейчас в окне.
     shown: Vec<Key>,
     /// Когда запустилась программа: сработавшее раньше пропущено.
@@ -98,17 +102,23 @@ fn system(choice: Option<bool>) -> bool {
     choice.unwrap_or(auto)
 }
 
+/// Пора собрать список заново: наступило одно из будущих напоминаний (у
+/// повтора за ним стоит следующее) или часы перевели назад.
+fn stale(keys: &[Key], built: i64, now: i64) -> bool {
+    now < built || keys.iter().any(|k| k.fire_ms > built && k.fire_ms <= now)
+}
+
 /// Что должно быть на экране.
 fn active(keys: &[Key], store: &Store, now: i64) -> Vec<Key> {
     keys.iter()
-        .filter(|k| (store.since_ms..=now).contains(&k.fire_ms) && !store.hidden.contains(k))
+        .filter(|k| (store.since_ms..=now).contains(&k.fire_ms) && !store.hidden.contains(&k.id))
         .copied()
         .collect()
 }
 
 pub fn spawn(app: &AppHandle) {
     let now = now_ms();
-    let store = std::fs::read(file(app))
+    let mut store: Store = std::fs::read(file(app))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_else(|| {
@@ -119,11 +129,15 @@ pub fn spawn(app: &AppHandle) {
             save(app, &s);
             s
         });
+    // В первый запуск часы могли убежать вперёд: не молчать до той даты.
+    store.since_ms = store.since_ms.min(now);
     app.manage(Reminders {
         state: Mutex::new(State {
             store,
             keys: vec![],
             dirty: true,
+            built_ms: 0,
+            offset: 0,
             shown: vec![],
             start_ms: now,
         }),
@@ -136,7 +150,8 @@ pub fn spawn(app: &AppHandle) {
     let app = app.clone();
     let run = move || {
         loop {
-            let nap = tick(&app);
+            // Без напоминаний до перезапуска хуже, чем одна запись в журнале.
+            let nap = std::panic::catch_unwind(AssertUnwindSafe(|| tick(&app))).unwrap_or(NAP);
             let r = app.state::<Reminders>();
             let g = r.lock();
             if !g.dirty {
@@ -156,23 +171,33 @@ pub fn spawn(app: &AppHandle) {
 fn tick(app: &AppHandle) -> Duration {
     let r = app.state::<Reminders>();
     let s = settings(app);
-    if std::mem::take(&mut r.lock().dirty) {
+    let (now, offset) = (now_ms(), core::utc_offset());
+    let rebuild = {
+        let mut g = r.lock();
+        std::mem::take(&mut g.dirty)
+            || stale(&g.keys, g.built_ms, now)
+            // Другой часовой пояс: «9:00» теперь в другой момент.
+            || g.offset != offset
+    };
+    if rebuild {
         let keys = core::collect(
             &app.state::<AppState>().notes.list(),
+            core::now(),
             core::day_time(&s.remind_time),
         );
         let mut g = r.lock();
         let g = &mut *g;
         // Ответили, перенесли или удалили: помнить больше нечего.
         let before = g.store.hidden.len();
-        g.store.hidden.retain(|k| keys.binary_search(k).is_ok());
+        let known: BTreeSet<Id> = keys.iter().map(|k| k.id).collect();
+        g.store.hidden.retain(|id| known.contains(id));
         if g.store.hidden.len() != before {
             save(app, &g.store);
         }
         g.keys = keys;
+        (g.built_ms, g.offset) = (now, offset);
     }
 
-    let now = now_ms();
     let mut g = r.lock();
     let st = &mut *g;
     let act = if s.remind_here {
@@ -185,7 +210,7 @@ fn tick(app: &AppHandle) -> Duration {
     });
     if system(s.remind_system) {
         // Уведомление живёт само, второй раз о том же не напоминать.
-        st.store.hidden.extend(&act);
+        st.store.hidden.extend(act.iter().map(|k| k.id));
         let had = !std::mem::take(&mut st.shown).is_empty();
         if !act.is_empty() {
             save(app, &st.store);
@@ -200,7 +225,7 @@ fn tick(app: &AppHandle) -> Duration {
     if act == st.shown {
         return nap;
     }
-    let new = act.iter().any(|k| !st.shown.contains(k));
+    let new = act.iter().any(|k| st.shown.iter().all(|s| s.id != k.id));
     st.shown = act;
     let empty = st.shown.is_empty();
     drop(g);
@@ -209,8 +234,7 @@ fn tick(app: &AppHandle) -> Duration {
         return nap;
     }
     match crate::ensure_window(app, WINDOW) {
-        Ok((w, _)) => {
-            let _ = w.set_content_protected(s.hide_from_capture);
+        Ok(_) => {
             let _ = app.emit_to(WINDOW, "clipwire://reminders", ());
             if new && s.sound_on_remind {
                 crate::sound::play(crate::sound::Sound::Remind);
@@ -244,7 +268,7 @@ fn toasts(app: &AppHandle, keys: &[Key], sound: bool) {
     let items = items(app, keys);
     if items.len() > MAX_TOASTS {
         let text: Vec<&str> = items.iter().map(|i| i.text.as_str()).collect();
-        let title = trf("Пропущенные напоминания: {n}", &[("n", &items.len())]);
+        let title = trf("Напоминания: {n}", &[("n", &items.len())]);
         return show(&title, &text.join("\n"));
     }
     for i in items {
@@ -260,7 +284,8 @@ fn toasts(app: &AppHandle, keys: &[Key], sound: bool) {
 /// Напоминание в окне.
 #[derive(Debug, Clone, Serialize)]
 pub struct ReminderDto {
-    fire_ms: i64,
+    /// `Id::at`: вместе с note и line — ключ напоминания.
+    key: i64,
     note: String,
     line: String,
     text: String,
@@ -281,14 +306,14 @@ fn items(app: &AppHandle, keys: &[Key]) -> Vec<ReminderDto> {
     let start = app.state::<Reminders>().lock().start_ms;
     let notes = &app.state::<AppState>().notes;
     let item = |k: &Key| {
-        let v = notes.get(&k.note)?;
-        let l = v.note.lines.iter().find(|l| l.id == k.line)?;
-        let due: Due = l.ext_get(line_ext::DUE)?;
+        let v = notes.get(&k.id.note)?;
+        let l = v.note.lines.iter().find(|l| l.id == k.id.line)?;
+        let due = core::current(&l.ext_get::<Due>(line_ext::DUE)?, core::now(), day);
         let title = v.note.lines.iter().find(|l| !l.text.trim().is_empty());
         Some(ReminderDto {
-            fire_ms: k.fire_ms,
-            note: k.note.hex(),
-            line: crate::notes::hex(&k.line.0),
+            key: k.id.at,
+            note: k.id.note.hex(),
+            line: crate::notes::hex(&k.id.line.0),
             text: l.text.clone(),
             title: title
                 .filter(|t| t.id != l.id)
@@ -346,6 +371,8 @@ pub fn reminders_fit(window: tauri::WebviewWindow, height: f64) -> Result<(), St
         .and_then(|()| window.set_position(PhysicalPosition::new(p.0, p.1)))
         .map_err(err)?;
     if !window.is_visible().unwrap_or(false) {
+        // Перед самым показом: на Windows этот вызов сам показывает окно.
+        let _ = window.set_content_protected(crate::hide_from_capture(window.app_handle()));
         window.show().map_err(err)?;
     }
     Ok(())
@@ -374,7 +401,7 @@ fn place(
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct KeyDto {
-    fire_ms: i64,
+    key: i64,
     note: String,
     line: String,
 }
@@ -400,8 +427,8 @@ pub fn reminders_answer(
     let keys = keys
         .into_iter()
         .map(|k| {
-            Ok(Key {
-                fire_ms: k.fire_ms,
+            Ok(Id {
+                at: k.key,
                 note: crate::notes::note_id(&k.note)?,
                 line: clipwire_core::note::LineId(crate::notes::unhex(&k.line)?),
             })
@@ -451,15 +478,21 @@ mod tests {
     fn active_skips_old_hidden_and_future() {
         let k = |fire_ms| Key {
             fire_ms,
-            note: NoteId([1; 16]),
-            line: LineId([1; 8]),
+            id: Id {
+                note: NoteId([1; 16]),
+                line: LineId([1; 8]),
+                at: fire_ms,
+            },
         };
         let store = Store {
             since_ms: 100,
-            hidden: [k(150)].into(),
+            hidden: [k(150).id].into(),
         };
         let keys = [k(50), k(100), k(150), k(200), k(300)];
         assert_eq!(active(&keys, &store, 200), [k(100), k(200)]);
+        assert!(!stale(&keys, 200, 250));
+        assert!(stale(&keys, 200, 300));
+        assert!(stale(&keys, 200, 199), "часы перевели назад");
         // Скрытое переживает запись на диск.
         let json = serde_json::to_vec(&store).unwrap();
         let back: Store = serde_json::from_slice(&json).unwrap();

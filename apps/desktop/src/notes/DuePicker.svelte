@@ -18,12 +18,14 @@
 
   // Начальные значения: пока выбор открыт, строка снаружи не меняется.
   // svelte-ignore state_referenced_locally
-  let words = $state(due ? dueWords(due) : '')
+  const was = due ? dueWords(due) : ''
+  let words = $state(was)
   // svelte-ignore state_referenced_locally
   let repeat = $state(due?.repeat ?? REPEAT.none)
   let input: HTMLInputElement
 
-  const found = $derived(findDue(words)?.due ?? null)
+  // Слова не тронуты: менять можно и повтор прошедшего срока.
+  const found = $derived(due && words === was ? due : (findDue(words)?.due ?? null))
   const next = $derived(found && { ...found, repeat })
   const repeats = [
     [REPEAT.none, t('Один раз')],

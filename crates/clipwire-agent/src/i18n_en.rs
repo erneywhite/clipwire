@@ -774,7 +774,7 @@ pub static EN: &[(&str, &str)] = &[
     ),
     ("Этой заметки уже нет", "This note no longer exists"),
     ("Напоминание", "Reminder"),
-    ("Пропущенные напоминания: {n}", "Missed reminders: {n}"),
+    ("Напоминания: {n}", "Reminders: {n}"),
     (
         "В истории ещё нет скопированного текста",
         "There is no copied text in the history yet",

@@ -14,7 +14,7 @@ use clipwire_agent::i18n::{tr, trf};
 use clipwire_agent::notes::View;
 use clipwire_agent::reminders;
 use clipwire_core::item::SourceApp;
-use clipwire_core::note::{Due, Line, LineId, MAX_NOTE_BYTES, NoteError, kind, line_ext};
+use clipwire_core::note::{Due, Line, LineId, MAX_NOTE_BYTES, NoteError, Snooze, kind, line_ext};
 use clipwire_core::{Content, DeviceId, Ext, ExtList, NoteId};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Window};
@@ -177,7 +177,10 @@ fn line_dto(l: &Line, names: &HashMap<DeviceId, String>) -> LineDto {
         }),
         conflict: by.map(|d| device_label(names, &d)),
         due: l.ext_get::<Due>(line_ext::DUE).and_then(|d| DueDto::of(&d)),
-        snooze: l.ext_get(line_ext::SNOOZE),
+        snooze: l
+            .ext_get::<Snooze>(line_ext::SNOOZE)
+            .filter(|s| Some(s.due) == l.ext_get::<Due>(line_ext::DUE).map(|d| d.minutes))
+            .map(|s| s.until),
     }
 }
 
@@ -206,18 +209,28 @@ fn line_from(d: LineDto) -> CmdResult<Line> {
     match d.due {
         None => l.ext.retain(|e| e.tag != line_ext::DUE),
         Some(new) if had.and_then(|h| DueDto::of(&h)).as_ref() != Some(&new) => {
-            let due = reminders::parse_due(&new.at, new.time, new.repeat)
+            let mut due = reminders::parse_due(&new.at, new.time, new.repeat)
                 .ok_or_else(|| tr("Строка заметки пришла повреждённой").to_string())?;
+            // Поменяли только время или повтор: 31-е, которое сейчас стоит на
+            // 28 февраля, должно вернуться на 31-е.
+            if let Some(h) =
+                had.filter(|h| h.minutes.div_euclid(1440) == due.minutes.div_euclid(1440))
+            {
+                due.day = h.day;
+            }
             l.ext_set(line_ext::DUE, &due);
         }
         Some(_) => {}
     }
     match d.snooze {
         None => l.ext.retain(|e| e.tag != line_ext::SNOOZE),
-        Some(ms) if l.ext_get(line_ext::SNOOZE) != Some(ms) => {
-            l.ext_set(line_ext::SNOOZE, &ms);
+        Some(until) => {
+            let old = l.ext_get::<Snooze>(line_ext::SNOOZE).map(|s| s.until);
+            let due = l.ext_get::<Due>(line_ext::DUE).map(|d| d.minutes);
+            if let Some(due) = due.filter(|_| old != Some(until)) {
+                l.ext_set(line_ext::SNOOZE, &Snooze { until, due });
+            }
         }
-        Some(_) => {}
     }
     Ok(l)
 }

@@ -334,7 +334,7 @@ the text. The **Remind** button or a click on the date opens the same thing as a
 When the time comes, a small window appears in the corner of the screen. It does not take the
 keyboard focus and stays until you answer: **Done** checks the task, or moves a repeating one to
 its next date; **Snooze** puts it off for 10 minutes, an hour or until tomorrow. The cross hides
-the reminder on this device only. Several reminders share one window, and those missed while
+the reminder on this device only; a repeating task left unanswered reminds again on its next date. Several reminders share one window, and those missed while
 Clipwire was not running appear at the next start. An answer on one device closes the window on
 the others once they are online.
 

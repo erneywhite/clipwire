@@ -52,35 +52,48 @@ const re = (s: string) => new RegExp(L + s + R, 'iu')
 
 type Parts = { day: number; month: number; year?: number }
 
+const NUMBER_BEFORE = /(?:верси\p{L}*|version|ver\.?|цен\p{L}*|price|сумм\p{L}*|итого|total|[$€£])\s*$/iu
+const NUMBER_AFTER = /^\s*(?:[$€£%₽]|(?:евро|eur|usd|руб\p{L}*|цент\p{L}*|[кмс]?м|к?г|м?л|[кмгт]б|[kmgt]b|kg|v|в)(?![\p{L}\d]|\s+\d))/iu
+
+/** Ближайший день с таким числом, сегодня тоже подходит. */
+function nearestDay(day: number, now: Date): Date | null {
+  if (day < 1 || day > 31) return null
+  for (let i = 0; i < 12; i++) {
+    const d = new Date(now.getFullYear(), now.getMonth() + i, day)
+    if (d.getDate() === day && (i > 0 || day >= now.getDate())) return d
+  }
+  return null
+}
+
 function extra(c: InstanceType<typeof ru.Chrono>) {
   // «31.12», «31.12.2027». Месяц двузначный: «1.5 литра» — не первое мая.
   // Первым: «5.01» chrono считает временем 5:01, а из двух равных берёт первый.
   c.parsers.unshift({
-    pattern: () => /(?<![\d.,])(\d{1,2})\.(0[1-9]|1[0-2])(?:\.(\d{4}|\d{2}))?(?![\d.]*\d)/u,
+    pattern: () => /(?<![\p{L}\d.,])(\d{1,2})\.(0[1-9]|1[0-2])(?:\.(\d{4}|\d{2}))?(?![\d.]*\d)/u,
     extract: (ctx, m): Parts | null => {
       const [day, month, y] = [Number(m[1]), Number(m[2]), m[3]]
-      if (day < 1 || day > 31) return null
+      const at = m.index ?? 0
+      // После отказа chrono ищет дальше с середины числа: «31.02» → «1.02».
+      if (/[\p{L}\d.,]/u.test(ctx.text[at - 1] ?? '')) return null
       if (y) return { day, month, year: y.length === 2 ? 2000 + Number(y) : Number(y) }
-      // Без года — ближайшая такая дата.
+      // «версия 12.05», «12.10 евро» — числа, а не даты.
+      if (NUMBER_BEFORE.test(ctx.text.slice(0, at)) || NUMBER_AFTER.test(ctx.text.slice(at + m[0].length))) return null
+      // Без года — ближайшая такая дата; 29 февраля бывает не каждый год.
       const now = ctx.refDate
-      const past = month < now.getMonth() + 1 || (month === now.getMonth() + 1 && day < now.getDate())
-      return { day, month, year: now.getFullYear() + (past ? 1 : 0) }
+      const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+      for (let year = now.getFullYear(); year <= now.getFullYear() + 8; year++) {
+        const d = new Date(year, month - 1, day)
+        if (d.getDate() === day && d >= today) return { day, month, year }
+      }
+      return null
     },
   })
   // «15 числа», «15-го числа»: ближайшее такое число.
   c.parsers.push({
     pattern: () => /(?<![\d.,])(\d{1,2})(?:-?го)?\s+числ[ао](?!\p{L})/iu,
     extract: (ctx, m): Parts | null => {
-      const day = Number(m[1])
-      const now = ctx.refDate
-      if (day < 1 || day > 31) return null
-      for (let i = 0; i < 12; i++) {
-        const d = new Date(now.getFullYear(), now.getMonth() + i, day)
-        if (d.getDate() === day && (i > 0 || day >= now.getDate())) {
-          return { day, month: d.getMonth() + 1, year: d.getFullYear() }
-        }
-      }
-      return null
+      const d = nearestDay(Number(m[1]), ctx.refDate)
+      return d && { day: d.getDate(), month: d.getMonth() + 1, year: d.getFullYear() }
     },
   })
   // Последний фильтр chrono выбрасывает всё, что похоже на дробь, и «31.12» тоже.
@@ -103,9 +116,38 @@ const PARTS: [RegExp, number][] = [
   [re('(?:ночью|tonight|night)'), 22],
 ]
 
-/** Слова, которые чаще значат другое, если стоят одни; «30 минут» — не срок. */
+/** Слова, которые чаще значат другое, если стоят одни: «30 минут», «хороший день», «2 по 5». */
 const UNITS = 'мин|час|сек|дн|день|недел|месяц|год|лет|min|hour|sec|day|week|month|year'
-const AMBIGUOUS = new RegExp(`^(?:sun|sat|mon|may|march|now|second|сейчас|\\d+\\s*(?:${UNITS})\\p{L}*)$`, 'iu')
+const AMBIGUOUS = new RegExp(`^(?:sun|sat|mon|may|march|now|second|сейчас|(?:\\d+\\s*)?(?:${UNITS})\\p{L}*|\\d+\\s*по\\s*\\d+)$`, 'iu')
+
+const PAST = /(?<!\p{L})(?:last|прошл\p{L}*)(?!\p{L})/iu
+
+/** Чем дополнять замены. Не пробел: к «марта» chrono берёт все пробелы следом,
+ * и «марта    » оказывается длиннее, чем «3 марта». */
+const FILL = '·'
+
+/** Фразы, которые chrono не знает, — теми, которые знает, не длиннее. */
+function known(s: string, now: Date): { text: string; subs: [number, number][] } {
+  const subs: [number, number][] = []
+  const put = (re: RegExp, as: (m: RegExpExecArray) => string | null) => {
+    const m = re.exec(s)
+    const v = m && as(m)
+    if (!m || v === null || v.length > m[0].length) return
+    s = s.slice(0, m.index) + v.padEnd(m[0].length, FILL) + s.slice(m.index + m[0].length)
+    subs.push([m.index, m.index + m[0].length])
+  }
+  put(re('12\\s+(?:часов\\s+)?ночи'), () => '0:00')
+  put(re('полтора\\s+часа'), () => '90 минут')
+  put(re('29(?:-?го)?\\s+фев\\p{L}*(?!\\s+\\d{4})'), () => '29.02')
+  put(re('(?:29(?:th)?\\s+feb\\p{L}*|feb\\p{L}*\\s+29(?:th)?)(?![\\s,]+\\d{4})'), () => '29.02')
+  put(re('(\\d{1,2})-го(?=\\s+(?:янв|фев|мар|апр|ма[йя]|июн|июл|авг|сен|окт|ноя|дек))'), (m) => m[1].padEnd(m[0].length))
+  // «13-го» chrono читает как «в 13 часов».
+  put(re('(\\d{1,2})-го(?!\\s+(?:числ|янв|фев|мар|апр|ма[йя]|июн|июл|авг|сен|окт|ноя|дек))'), (m) => {
+    const d = nearestDay(Number(m[1]), now)
+    return d && `${m[1]}.${pad(d.getMonth() + 1)}`
+  })
+  return { text: s, subs }
+}
 
 interface Repeat {
   repeat: number
@@ -113,14 +155,16 @@ interface Repeat {
   to: number
   /** Чем заменить для разбора дня; той же длины. */
   as: string
-  /** Чем заменить, если другого дня в тексте нет. */
-  or?: string
+  /** Дня во фразе нет: если его нет и в остальном тексте, первый раз сегодня. */
+  anyDay?: boolean
+  /** «каждый вечер»: час, если он не назван. */
+  part?: number
 }
 
 function findRepeat(s: string): Repeat | null {
-  const make = (m: RegExpExecArray, repeat: number, as: string, or?: string): Repeat => {
+  const make = (m: RegExpExecArray, repeat: number, as: string, more: Partial<Repeat> = {}): Repeat => {
     const n = m[0].length
-    return { repeat, from: m.index, to: m.index + n, as: as.padEnd(n), or: or?.padEnd(n) }
+    return { repeat, from: m.index, to: m.index + n, as: as.padEnd(n, FILL), ...more }
   }
   let m = re(`кажд(?:ый|ую|ое)\\s+(${DAYS.join('|')})`).exec(s)
   if (m) return make(m, REPEAT.week, `в ${m[1]}`)
@@ -138,7 +182,16 @@ function findRepeat(s: string): Repeat | null {
   ]
   for (const [src, repeat] of plain) {
     m = re(src).exec(s)
-    if (m) return make(m, repeat, '', /\p{Script=Cyrillic}/u.test(m[0]) ? 'сегодня' : 'today')
+    if (m) return make(m, repeat, '', { anyDay: true })
+  }
+  const parts: [string, number][] = [
+    ['(?:каждое\\s+утро|every\\s+morning)', 9],
+    ['(?:каждый\\s+вечер|every\\s+evening)', 19],
+    ['(?:каждую\\s+ночь|every\\s+night)', 22],
+  ]
+  for (const [src, part] of parts) {
+    m = re(src).exec(s)
+    if (m) return make(m, REPEAT.day, '', { anyDay: true, part })
   }
   return null
 }
@@ -150,49 +203,79 @@ function step(d: Date, repeat: number): Date {
   else if (repeat === REPEAT.week) n.setDate(n.getDate() + 7)
   else {
     // 31-е переносится туда, где оно есть: первый раз человек видит в подсказке.
-    const day = n.getDate()
-    do n.setMonth(n.getMonth() + (repeat === REPEAT.year ? 12 : 1), day)
-    while (n.getDate() !== day)
+    // Считать от исходного месяца: у переполненной даты он уже другой.
+    const k = repeat === REPEAT.year ? 12 : 1
+    for (let i = 1; i <= 8; i++) {
+      n.setFullYear(d.getFullYear(), d.getMonth() + i * k, d.getDate())
+      if (n.getDate() === d.getDate()) break
+    }
   }
   return n
 }
 
-function parseDay(s: string, now: Date) {
+/** День и время в тексте; они могут стоять не рядом: «завтра позвонить в 10». */
+function parseWhen(s: string, now: Date) {
   const opts = { forwardDate: true }
-  const ok = (r: { text: string }) => !AMBIGUOUS.test(r.text.trim())
-  const all = [...parserRu.parse(s, now, opts), ...parserEn.parse(s, now, opts)].filter(ok)
-  // Самая подробная: «5 января в 10», а не «завтра» рядом.
-  return all.reduce<(typeof all)[0] | null>((a, b) => (a && a.text.length >= b.text.length ? a : b), null)
+  const all = [...parserRu.parse(s, now, opts), ...parserEn.parse(s, now, opts)].filter(
+    (r) => !AMBIGUOUS.test(r.text.trim()) && !PAST.test(r.text) && !PAST.test(s.slice(Math.max(0, r.index - 12), r.index)),
+  )
+  const hasDay = (r: (typeof all)[0]) => r.start.isCertain('day') || r.start.isCertain('weekday')
+  // Число точнее дня недели, дальше — самая подробная фраза.
+  const rank = (r: (typeof all)[0]) => (r.start.isCertain('day') ? 1000 : 0) + r.text.length
+  const best = (l: typeof all) => l.reduce<(typeof all)[0] | null>((a, b) => (a && rank(a) >= rank(b) ? a : b), null)
+  const day = best(all.filter((r) => hasDay(r) || !r.start.isCertain('hour')))
+  const hour = day?.start.isCertain('hour') ? null : best(all.filter((r) => !hasDay(r) && r.start.isCertain('hour')))
+  // «в пятницу 13-го»: день недели рядом с числом тоже уходит из текста.
+  const extra = all.filter((r) => day && r !== day && hasDay(r) && !s.slice(r.index + r.text.length, day.index).trim() && r.index < day.index)
+  return { day, hour, spans: [day, hour, ...extra].flatMap((r) => (r ? [[r.index, r.index + r.text.trimEnd().length] as [number, number]] : [])) }
 }
 
 /** Найти срок в тексте. `null` — его нет или он уже прошёл. */
 export function findDue(text: string, now = new Date()): Found | null {
   const rep = findRepeat(text)
-  const put = (as: string) => (rep ? text.slice(0, rep.from) + as + text.slice(rep.to) : text)
-  let r = parseDay(put(rep?.as ?? ''), now)
-  if (rep?.or && !(r && (r.start.isCertain('day') || r.start.isCertain('weekday')))) r = parseDay(put(rep.or), now)
-  if (!r) return null
+  const { text: s, subs } = known(rep ? text.slice(0, rep.from) + rep.as + text.slice(rep.to) : text, now)
+  const { day, hour, spans } = parseWhen(s, now)
+  if (!day && !hour && !rep?.anyDay) return null
 
-  let at = r.start.date()
-  at.setSeconds(0, 0)
-  let time = r.start.isCertain('hour')
-  const part = time ? undefined : PARTS.find(([p]) => p.test(r.text))
-  if (part) {
-    at.setHours(part[1], 0)
-    time = true
+  // Дня нет: у повтора первый раз сегодня, у времени chrono сам взял ближайшее.
+  let at = day ? day.start.date() : rep?.anyDay ? new Date(now) : hour!.start.date()
+  const clockAt = day?.start.isCertain('hour') ? day : hour
+  let time = !!clockAt || rep?.part !== undefined
+  if (clockAt) {
+    const c = clockAt.start.date()
+    let h = c.getHours()
+    // «каждый вечер в 8», «каждую ночь в 11».
+    if (rep?.part && rep.part > 12 && h >= (rep.part === 22 ? 6 : 1) && h < 12) h += 12
+    at.setHours(h, c.getMinutes(), 0, 0)
+  } else if (rep?.part !== undefined) at.setHours(rep.part, 0, 0, 0)
+  else {
+    const part = day && PARTS.find(([p]) => p.test(day.text))
+    if (part) time = true
+    at.setHours(part ? part[1] : Number(dayTime.slice(0, 2)), part ? 0 : Number(dayTime.slice(3)), 0, 0)
   }
-  if (!time) at.setHours(Number(dayTime.slice(0, 2)), Number(dayTime.slice(3)))
+
+  // Время стояло отдельно, и chrono уже перевёл «вторник» на следующую неделю,
+  // хотя сегодня вторник и этот час ещё впереди.
+  if (day && hour && !day.start.isCertain('day')) {
+    const week = new Date(at)
+    week.setDate(week.getDate() - 7)
+    if (week > now) at = week
+  }
+
   const repeat = rep?.repeat ?? REPEAT.none
   if (at <= now) {
     if (!repeat) return null
     at = step(at, repeat)
     if (at <= now) return null
   }
+  // Дальше формат `2026-12-30T19:00` не держит, и заметка не сохранилась бы.
+  if (at.getFullYear() > 9999) return null
 
-  // Конец без пробелов, которыми дополнена замена.
-  const end = r.index + r.text.trimEnd().length
-  const spans: [number, number][] = [[r.index, end]]
   if (rep) spans.push([rep.from, rep.to])
+  // «во вторник»: предлог «во» chrono оставляет.
+  for (const x of spans) x[0] -= /(?<!\p{L})во\s+$/iu.exec(text.slice(0, x[0]))?.[0].length ?? 0
+  // Замена короче исходной фразы: убрать надо всю фразу.
+  for (const [a, b] of subs) if (spans.some(([x, y]) => x < b && a < y)) spans.push([a, b])
   spans.sort((a, b) => a[0] - b[0])
   const cut: [number, number][] = []
   for (const [a, b] of spans) {

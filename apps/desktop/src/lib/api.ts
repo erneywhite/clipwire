@@ -61,7 +61,7 @@ export interface Settings {
 /** Сработавшее напоминание. */
 export interface Reminder extends Due {
   /** Вместе с note и line — ключ напоминания. */
-  fire_ms: number
+  key: number
   note: string
   line: string
   text: string
@@ -708,7 +708,7 @@ export const api = {  settings: () => invoke<Settings>('get_settings'),
   reminders: () => invoke<Reminder[]>('reminders_list'),
   /** Высота содержимого окна напоминания: Rust ставит окно в угол и показывает. */
   remindersFit: (height: number) => invoke<void>('reminders_fit', { height }),
-  remindersAnswer: (keys: Pick<Reminder, 'fire_ms' | 'note' | 'line'>[], answer: ReminderAnswer) =>
+  remindersAnswer: (keys: Pick<Reminder, 'key' | 'note' | 'line'>[], answer: ReminderAnswer) =>
     invoke<void>('reminders_answer', { keys, answer }),
   /** Напоминания по умолчанию системные (Wayland, где место окна не выбрать). */
   remindersSystemDefault: () => invoke<boolean>('reminders_system_default'),

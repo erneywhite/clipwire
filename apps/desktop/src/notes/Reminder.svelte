@@ -25,7 +25,7 @@
   let armed = $state(false)
   let arming: ReturnType<typeof setTimeout> | undefined
 
-  const key = (r: Reminder) => `${r.note}-${r.line}-${r.fire_ms}`
+  const key = (r: Reminder) => `${r.note}-${r.line}-${r.key}`
   const one = $derived(items.length === 1 ? items[0] : null)
   const snoozes = $derived<[ReminderAnswer, string][]>([
     ['ten_minutes', t('10 минут')],
@@ -57,7 +57,7 @@
     error = ''
     try {
       await api.remindersAnswer(
-        list.map(({ fire_ms, note, line }) => ({ fire_ms, note, line })),
+        list.map(({ key, note, line }) => ({ key, note, line })),
         how,
       )
     } catch (e) {
