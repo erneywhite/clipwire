@@ -1394,7 +1394,7 @@ kbd.down {
   width: 16px;
   height: 16px;
 }
-.note-acts .cbtn:nth-child(3) {
+.note-acts .cbtn:nth-child(2) {
   margin-left: auto;
 }
 .notes-line {
@@ -1406,10 +1406,39 @@ kbd.down {
   padding: var(--space-3) var(--space-4) var(--space-5);
 }
 .sticky-bar {
+  margin-bottom: var(--space-2);
   display: flex;
   justify-content: flex-end;
   gap: var(--space-3);
   color: var(--c-muted);
+}
+.note-bar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--c-border-soft);
+  color: var(--c-muted);
+  font-size: 12px;
+}
+.note-bar span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.note-bar .ic {
+  flex: none;
+  width: 15px;
+  height: 15px;
+}
+.note-bar .bold-ic {
+  stroke-width: 2.6;
+}
+.sticky-bar .note-bar {
+  margin-right: auto;
+  padding: 0;
+  border: 0;
 }
 .sticky-bar .ic {
   width: 16px;

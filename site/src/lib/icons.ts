@@ -17,6 +17,9 @@ export const glyph: Record<string, string> = {
   detach: '<path d="M13 5h6v6M19 5l-8 8M10 6H5v13h13v-5"/>',
   attach: '<path d="M19 13v6H5V5h6M11 13l8-8M11 8v5h5"/>',
   trash: '<path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12M10.5 11v5M13.5 11v5"/>',
+  bold: '<path d="M8 5h5a3.5 3.5 0 0 1 0 7H8zM8 12h6a3.5 3.5 0 0 1 0 7H8z"/>',
+  task: '<path d="M5 5h14v14H5zM8.5 12l2.5 2.5 4.5-5"/>',
+  clock: '<path d="M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM12 8.5V12l2.5 1.5"/>',
   copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
 };
 

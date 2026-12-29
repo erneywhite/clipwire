@@ -429,11 +429,15 @@ const sceneData = JSON.stringify({
                 ))}
               </ul>
               <div class="note-ed">
+                <div class="note-bar">
+                  <Fragment set:html={svg('bold', 'ic bold-ic') + svg('code') + svg('link')} />
+                  <span><Fragment set:html={svg('task')} />{t.notes.btnTask}</span>
+                  <span><Fragment set:html={svg('clock')} />{t.notes.btnRemind}</span>
+                </div>
                 <NoteDoc t={t} side="a" />
                 <div class="note-foot">
                   <span class="note-status" data-note-status data-busy={t.notes.saving} data-ok={t.notes.status}>{t.notes.status}</span>
                   <div class="note-acts">
-                    <span class="cbtn">{t.notes.btnTask}</span>
                     <span class="cbtn">{t.notes.btnClip}</span>
                     <span class="cbtn note-ic" set:html={svg('detach')} />
                     <span class="cbtn note-ic danger" set:html={svg('trash')} />
@@ -447,7 +451,7 @@ const sceneData = JSON.stringify({
         <div class="dev notes-dev">
           <span class="dev-label"><i class="dot" />{t.notes.devB}</span>
           <div class="sticky">
-            <span class="sticky-bar"><Fragment set:html={svg('attach')} /><Fragment set:html={svg('x')} /></span>
+            <span class="sticky-bar"><i class="note-bar" set:html={['bold', 'code', 'link', 'task', 'clock'].map((n) => svg(n, n === 'bold' ? 'ic bold-ic' : 'ic')).join('')} /><Fragment set:html={svg('attach')} /><Fragment set:html={svg('x')} /></span>
             <NoteDoc t={t} side="b" />
           </div>
         </div>
