@@ -155,8 +155,9 @@ pub fn collect(notes: &[View], now: NaiveDateTime, day: NaiveTime) -> Vec<Key> {
             })
         })
         .collect();
-    // Одновременные идут как в заметке, а не по случайным id.
-    out.sort_by_key(|k| k.fire_ms);
+    // Одновременные из одной заметки идут как в ней. Порядок самих заметок
+    // постоянный: по времени правки строки менялись бы местами на глазах.
+    out.sort_by_key(|k| (k.fire_ms, k.id.note));
     out
 }
 

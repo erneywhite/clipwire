@@ -70,7 +70,7 @@ type Parts = { day: number; month: number; year?: number }
 
 // После названий программ «3.12» — версия, а не дата.
 const NUMBER_BEFORE =
-  /(?:^|[^\p{L}])(?:версия|версии|версию|version|ver\.?|цен\p{L}*|price|сумм\p{L}*|итого|total|python|php|node(?:\.?js)?|ruby|rust|go|java|perl|postgres\p{L}*|mysql|redis|nginx|docker|ubuntu|debian|fedora|windows|macos|ios|android|kernel|clipwire|[$€£])\s*$/iu
+  /(?:^|[^\p{L}])(?:верси\p{L}*|version|ver\.?|цен\p{L}*|price|сумм\p{L}*|итого|total|python|php|node(?:\.?js)?|ruby|rust|go|java|perl|postgres\p{L}*|mysql|redis|nginx|docker|ubuntu|debian|fedora|windows|macos|ios|android|kernel|clipwire|[$€£])\s*$/iu
 const NUMBER_AFTER = /^\s*(?:[$€£%₽]|(?:евро|eur|usd|руб\p{L}*|цент\p{L}*|[кмс]?м|к?г|м?л|[кмгт]б|[kmgt]b|kg|v|в)(?![\p{L}\d]|\s+\d))/iu
 
 /** Ближайший день с таким числом, сегодня тоже подходит. */
@@ -158,6 +158,12 @@ const COUNTED = /^\s+(?:класс|раз|сорт|этаж|мест|реб[её
 
 const MONTHS = '(?:янв|фев|мар|апр|ма[йя]|июн|июл|авг|сен|окт|ноя|дек)'
 
+// День рядом с «в 8 часов»: тогда это время, а не длительность. Повторы и
+// «днём» к этому месту уже закрыты заполнителем.
+const NEAR_DAY = `(?:(?:после)?завтра|сегодня|утром|вечером|ночью|${[...DAYS, ...BY_DAYS].join('|')}|\\d{1,2}\\s+${MONTHS}\\p{L}*(?:\\s+\\d{4})?|\\d{1,2}-?го|числ[ао]|\\d{1,2}\\.\\d{2}(?:\\.\\d{2,4})?)`
+const DAY_BEFORE = new RegExp(`(?:${L}${NEAR_DAY}[\\s${FILL}]+|${FILL}\\s*)в\\s+$`, 'iu')
+const DAY_AFTER = new RegExp(`^\\s+(?:во?\\s+)?${NEAR_DAY}${R}`, 'iu')
+
 /** Фразы, которые chrono не знает, — теми, которые знает, не длиннее. */
 function known(s: string, now: Date): { text: string; subs: [number, number][] } {
   const subs: [number, number][] = []
@@ -178,6 +184,7 @@ function known(s: string, now: Date): { text: string; subs: [number, number][] }
   // К «марта» chrono берёт все пробелы следом и теряет число перед ним.
   s = s.replace(new RegExp(`(^|[^\\p{L}])(${MONTHS}\\p{L}*)(\\s{2,})`, 'giu'), (_, pre, w, sp) => pre + w + FILL.repeat(sp.length - 1) + ' ')
   put('((?:19|20)\\d{2})\\s*г(?:\\.|ода?)?', (m) => m[1])
+  put('(\\d{1,2}\\.\\d{2}\\.\\d{2})\\s*г(?:\\.|ода?)?', (m) => m[1])
   put('полдень', () => '12:00')
   put('полночь', () => '0:00')
   put('12\\s+ночи', () => '0:00')
@@ -189,7 +196,7 @@ function known(s: string, now: Date): { text: string; subs: [number, number][] }
   // «10 часов» и «30 минут» chrono считает сроком от этой минуты.
   put('(\\d{1,2})\\s*(?:час(?:ов|а)?|ч)(?:\\s+(\\d{1,2})\\s+мин\\p{L}*)?(?:\\s+(утра|дня|вечера|ночи))?', (m, from, to) => {
     // «уложиться в 2 часа», «8 часов сна» — длительность.
-    const day = new RegExp(`(?:завтра|сегодня|${DAYS.join('|')})\\s+в\\s+$`, 'iu').test(s.slice(0, from))
+    const day = DAY_BEFORE.test(s.slice(0, from)) || DAY_AFTER.test(s.slice(to))
     if (!m[2] && !m[3] && !day && !/\d\s*ч$/iu.test(m[0]) && from > 3 && (Number(m[1]) < 7 || !hourEnds(s.slice(to)))) return null
     let h = Number(m[1])
     if (h > 23 || Number(m[2] ?? 0) > 59) return null
@@ -208,6 +215,8 @@ function known(s: string, now: Date): { text: string; subs: [number, number][] }
     if (new RegExp(`^\\s+${MONTHS}`, 'iu').test(rest)) return m[1].padEnd(m[0].length)
     if (/^\s+числ/iu.test(rest)) return null
     const before = s.slice(0, from)
+    // «5-го и 10-го» — два дня: срок у пункта один, а chrono прочёл бы время.
+    if (/^\s+и\s+\d/iu.test(rest) || /\d(?:-го)?\s+и\s+$/iu.test(before)) return ''
     const week = new RegExp(`(?:${DAYS.join('|')})\\s+$`, 'iu').test(before)
     const free =
       (/^(?:\s*$|\s*[,;!?]|\.(?!\d)|\s+в\s+\d|\s+(?:к|ко|у|на)\s)/u.test(rest) || (/^\s*(?:до\s+)?$/iu.test(before) && !COUNTED.test(rest))) &&
