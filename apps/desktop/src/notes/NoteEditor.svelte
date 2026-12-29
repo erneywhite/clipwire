@@ -1,3 +1,9 @@
+<script lang="ts" module>
+  import type { Mark } from './model'
+
+  export type NoteAct = Mark | 'task' | 'remind'
+</script>
+
 <script lang="ts">
   // Редактор одной заметки: в окне вставки справа от списка и в откреплённом
   // окне. Компонент живёт, пока открыта одна заметка: для другой его создают
@@ -11,6 +17,7 @@
   import { t } from '../lib/i18n'
   import { deviceName, isMac } from '../lib/platform'
   import DuePicker from './DuePicker.svelte'
+  import NoteBar from './NoteBar.svelte'
   import { dueLong, dueShort, isLate, repeatLabel, type Due } from './due'
   import { NOTE_ROOM, noteSize, type Line } from './lines'
   import { inline } from './md'
@@ -19,6 +26,7 @@
     addClip,
     copyText,
     createState,
+    format,
     lineBelow,
     pasteText,
     picking,
@@ -361,9 +369,13 @@
     }
   })
 
-  function toTask() {
+  /** Кнопка строки форматирования. */
+  export function act(what: NoteAct) {
     if (!view) return
-    toggleTask(view.state, view.dispatch)
+    error = ''
+    if (what === 'remind') return remind()
+    const done = (what === 'task' ? toggleTask : format(what))(view.state, view.dispatch)
+    if (!done) error = t('В блоке кода форматирования нет')
     view.focus()
   }
 
@@ -387,6 +399,7 @@
   }
 </script>
 
+{#if !compact}<NoteBar onact={act} />{/if}
 <div class="doc" class:empty data-hint={t('Напишите что-нибудь, [] и пробел — пункт')} bind:this={host}></div>
 {#if asking}
   <div class="ask" role="alert">
@@ -404,8 +417,6 @@
 {/if}
 {#if !compact}
   <div class="acts">
-    <button onclick={toTask}>{t('Пункт')}</button>
-    <button onclick={remind}>{t('Напомнить')}</button>
     <button onclick={fromClipboard}>{t('Из буфера')}</button>
     <button class="icon push" disabled={save === 'new'} title={t('Открепить заметку')} aria-label={t('Открепить заметку')} onclick={ondetach}>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 5h6v6M19 5l-8 8M10 6H5v13h13v-5" /></svg>

@@ -5,7 +5,7 @@ import { strict as assert } from 'node:assert'
 import { AllSelection, TextSelection, type Command, type EditorState } from 'prosemirror-state'
 import { KIND, newLine, NOTE_ROOM, noteSize, sameLines, type Line } from './lines.ts'
 import { inline, parse, plain, serialize } from './md.ts'
-import { addClip, copyText, createState, pasteText, replaceDoc, setDue, suggestion, toLines, toggleTask, typeBox } from './model.ts'
+import { addClip, copyText, createState, format, type Mark, pasteText, replaceDoc, setDue, suggestion, toLines, toggleTask, typeBox } from './model.ts'
 import { NoteSync, type Note, type NoteView } from './sync.ts'
 
 const ln = (id: string, text: string, kind: number = KIND.text, done = false): Line => ({
@@ -277,6 +277,35 @@ assert.deepEqual([calls.at(-1), s2.unsaved], [['d', ['-было'], ['-стало
 const third = new Fake()
 new NoteSync(api, third, { id: 'd', lines: [], synced: true })
 assert.deepEqual(brief(third.lines), brief(new Fake().lines), 'черновик используется один раз')
+
+// ── Строка форматирования ──
+const sel = (s: EditorState, a: number, b: number) => s.apply(s.tr.setSelection(TextSelection.create(s.doc, a, b)))
+/** Нажать кнопку на строке `text` с выделением a…b: текст и что выделено потом. */
+const press = (mark: Mark, text: string, a: number, b = a) => {
+  const x = run(sel(open(ln('a', text)), a + 1, b + 1), format(mark))
+  const { from, to } = x.selection
+  return [toLines(x.doc)[0].text, x.doc.textBetween(from, to)]
+}
+assert.deepEqual(press('bold', 'раз два три', 4, 7), ['раз **два** три', 'два'])
+assert.deepEqual(press('bold', 'раз два три', 3, 8), ['раз **два** три', 'два'], 'пробелы остаются снаружи')
+assert.deepEqual(press('bold', 'раз два три', 5), ['раз **два** три', ''], 'слово под курсором')
+assert.deepEqual(press('bold', 'раз **два** три', 7), ['раз два три', ''], 'снимается из середины слова')
+assert.deepEqual(press('bold', 'раз ', 4), ['раз ****', ''])
+assert.deepEqual(press('bold', 'раз ****', 6), ['раз ', ''], 'пустая пара убирается')
+assert.deepEqual(press('code', 'набери a`b тут', 7, 10), ['набери ``a`b`` тут', 'a`b'])
+assert.deepEqual(press('code', 'набери `ls` тут', 9), ['набери ls тут', ''])
+assert.deepEqual(press('link', 'наш сайт', 4, 8), ['наш [сайт](https://)', 'https://'])
+assert.deepEqual(press('link', 'см. https://x.org/a', 4, 19), ['см. [текст](https://x.org/a)', 'текст'])
+assert.deepEqual(press('link', 'наш [сайт](https://x.org)', 6), ['наш сайт', ''])
+assert.equal(format('bold')(at(open(ln('a', 'код', KIND.clip)), 0, 1)), false, 'в блоке кода не работает')
+s = open(ln('a', 'раз'), ln('b', 'два', KIND.task), ln('c', ''))
+s = run(sel(s, 1, s.doc.content.size - 1), format('bold'))
+assert.deepEqual(brief(s), ['-**раз**', '.**два**', '-'], 'несколько строк')
+assert.deepEqual(brief(run(sel(s, 1, s.doc.content.size - 1), format('bold'))), ['-раз', '.два', '-'])
+s = open(ln('a', 'npm ci'), ln('b', ''), ln('c', 'npm test'), ln('d', 'дальше'))
+s = run(sel(s, 3, 14), format('code'))
+assert.deepEqual(brief(s), ['#npm ci\n\nnpm test', '-дальше'], 'обычные строки становятся блоком')
+assert.equal(new Set(idsOf(s)).size, 2)
 
 // ── Сроки ──
 const tab = (l: Line, off = l.text.length) => key(at(open(l), 0, off), 'Tab')

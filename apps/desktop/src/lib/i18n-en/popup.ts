@@ -141,6 +141,13 @@ const en: Record<string, string> = {
   'Текст заметки': 'Note text',
   'Напишите что-нибудь, [] и пробел — пункт': 'Write something, [] and a space make a task',
   'Пункт': 'Task',
+  'Пункт с галкой': 'Task with a checkbox',
+  'Дата и напоминание': 'Date and reminder',
+  'Жирный ({keys})': 'Bold ({keys})',
+  'Код': 'Code',
+  'Ссылка': 'Link',
+  'В блоке кода форматирования нет': 'There is no formatting inside a code block',
+  'текст': 'text',
   'Из буфера': 'From clipboard',
   'Открепить заметку': 'Detach note',
   // Сроки и напоминания

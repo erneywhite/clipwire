@@ -15,6 +15,7 @@ import {
 } from 'prosemirror-state'
 import { Decoration, DecorationSet } from 'prosemirror-view'
 import { findDue, without, type Due, type Found } from './due.ts'
+import { t } from '../lib/i18n.ts'
 import { KIND, newId, newLine, type Line } from './lines.ts'
 import { inline, parse, serialize } from './md.ts'
 
@@ -372,22 +373,104 @@ const backspace: Command = (state, dispatch) => {
   return true
 }
 
-/** Ctrl+B: обернуть выделенное в ** или снять. */
-const bold: Command = (state, dispatch) => {
-  const { $from, $to, from, to, empty } = state.selection
-  if (empty || !$from.depth || !$from.sameParent($to) || $from.parent.type === clip) return false
-  const text = $from.parent.textContent
-  const [a, b] = [$from.parentOffset, $to.parentOffset]
-  const tr = state.tr
-  if (text.slice(a - 2, a) === '**' && text.slice(b, b + 2) === '**') {
-    tr.delete(to, to + 2).delete(from - 2, from)
-  } else {
-    tr.insertText('**', to).insertText('**', from)
-    tr.setSelection(TextSelection.create(tr.doc, from + 2, to + 2))
-  }
-  dispatch?.(tr)
-  return true
+export type Mark = 'bold' | 'code' | 'link'
+
+/** Слово вокруг курсора; `null` — курсор не в слове. */
+function wordAt(text: string, at: number): [number, number] | null {
+  const from = at - /[\p{L}\p{N}_-]*$/u.exec(text.slice(0, at))![0].length
+  const to = at + /^[\p{L}\p{N}_-]*/u.exec(text.slice(at))![0].length
+  return from < to ? [from, to] : null
 }
+
+/** Знаки вокруг кода: в самом тексте такой подряд идущей серии быть не должно. */
+function fence(text: string): string {
+  return '`'.repeat(Math.max(0, ...(text.match(/`+/g) ?? []).map((x) => x.length)) + 1)
+}
+
+/**
+ * Жирный, код или ссылка: разметить выделенное, слово под курсором или снять
+ * уже стоящую разметку. В блоке кода разметки нет, там команда не работает.
+ */
+export const format =
+  (mark: Mark): Command =>
+  (state, dispatch) => {
+    const { from, to, empty } = state.selection
+    const parts: { pos: number; text: string; a: number; b: number }[] = []
+    let plainLines = true
+    state.doc.nodesBetween(from, to, (n, pos) => {
+      if (n.type !== line && n.type !== task) {
+        plainLines = false
+        return false
+      }
+      plainLines &&= n.type === line
+      let [a, b] = [Math.max(0, from - pos - 1), Math.min(n.content.size, to - pos - 1)]
+      const text = n.textContent
+      // «** слово **» жирным не считается: пробелы по краям остаются снаружи.
+      while (a < b && /\s/.test(text[a])) a++
+      while (a < b && /\s/.test(text[b - 1])) b--
+      if (empty || a < b) parts.push({ pos: pos + 1, text, a, b })
+      return false
+    })
+    if (!parts.length) return false
+    const tr = state.tr
+
+    // Несколько обычных строк кодом — это блок.
+    if (mark === 'code' && parts.length > 1 && plainLines) {
+      const [first, last] = [state.doc.resolve(from), state.doc.resolve(to)]
+      const rows: string[] = []
+      state.doc.nodesBetween(from, to, (n) => (rows.push(n.textContent), false))
+      const text = rows.join('\n')
+      const at = first.before()
+      tr.replaceWith(at, last.after(), clip.create({ id: first.parent.attrs.id }, schema.text(text)))
+      tr.setSelection(TextSelection.create(tr.doc, at + 1 + text.length))
+      dispatch?.(tr.scrollIntoView())
+      return true
+    }
+
+    const inside = parts.map((p) => inline(p.text).find((x) => x.kind === mark && x.marks.length > 0 && x.from <= p.a && p.b <= x.to))
+    if (inside.every(Boolean)) {
+      parts.forEach((p, i) => {
+        for (const [a, b] of [...inside[i]!.marks].reverse()) tr.delete(tr.mapping.map(p.pos + a), tr.mapping.map(p.pos + b))
+      })
+      dispatch?.(tr)
+      return true
+    }
+
+    if (mark === 'link') {
+      // Ссылка одна: из первой выделенной строки.
+      const p = parts[0]
+      const [a, b] = p.a < p.b ? [p.a, p.b] : (wordAt(p.text, p.a) ?? [p.a, p.a])
+      const picked = p.text.slice(a, b)
+      const isUrl = /^https?:\/\/\S+$/.test(picked)
+      const label = isUrl || !picked ? t('текст') : picked
+      const url = isUrl ? picked : 'https://'
+      tr.insertText(`[${label}](${url})`, p.pos + a, p.pos + b)
+      // Выделено то, что осталось вписать.
+      const start = p.pos + a + (label === picked ? label.length + 3 : 1)
+      tr.setSelection(TextSelection.create(tr.doc, start, start + (label === picked ? url : label).length))
+      dispatch?.(tr.scrollIntoView())
+      return true
+    }
+
+    let picked: [number, number] | null = null
+    parts.forEach((p, i) => {
+      if (inside[i]) return
+      const [a, b] = p.a < p.b ? [p.a, p.b] : (wordAt(p.text, p.a) ?? [p.a, p.a])
+      const sign = mark === 'bold' ? '**' : fence(p.text.slice(a, b))
+      const [x, y] = [tr.mapping.map(p.pos + a), tr.mapping.map(p.pos + b)]
+      // Второе нажатие убирает пустую пару, в которую ничего не вписали.
+      if (a === b && p.text.slice(a - sign.length, a) === sign && p.text.slice(a, a + sign.length) === sign) {
+        tr.delete(x - sign.length, x + sign.length)
+        return
+      }
+      tr.insertText(sign, y).insertText(sign, x)
+      picked = [x + sign.length, y + sign.length]
+      if (empty && a < b) picked = [picked[0] + p.a - a, picked[0] + p.a - a]
+    })
+    if (parts.length === 1 && picked) tr.setSelection(TextSelection.create(tr.doc, picked[0], picked[1]))
+    dispatch?.(tr.scrollIntoView())
+    return true
+  }
 
 const BOX = /^(?:[-*] )?\[([ xX]?)\] /
 
@@ -478,7 +561,7 @@ export function createState(lines: Line[], labels: Labels): EditorState {
         'Mod-z': undo,
         'Mod-y': redo,
         'Shift-Mod-z': redo,
-        'Mod-b': bold,
+        'Mod-b': format('bold'),
         Tab: acceptDue,
         Enter: enter,
         'Shift-Enter': enter,

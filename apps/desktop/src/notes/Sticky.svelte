@@ -6,6 +6,7 @@
   import { api, type Settings } from '../lib/api'
   import { t } from '../lib/i18n'
   import { applyTheme } from '../lib/theme'
+  import NoteBar from './NoteBar.svelte'
   import NoteEditor from './NoteEditor.svelte'
   import type { Note } from './sync'
 
@@ -80,6 +81,8 @@
 <main>
   <header data-tauri-drag-region>
     <!-- Заголовок заметки — её первая строка, повторять его здесь незачем. -->
+    <!-- Сообщение на время занимает место кнопок: рядом они не поместятся. -->
+    {#if note && !info}<NoteBar small onact={(a) => editor?.act(a)} />{/if}
     <span data-tauri-drag-region role="status">{info}</span>
     <button title={t('Вернуть в Clipwire')} aria-label={t('Вернуть в Clipwire')} onclick={back}>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 13v6H5V5h6M11 13l8-8M11 8v5h5" /></svg>
@@ -107,7 +110,7 @@
     display: flex;
     align-items: center;
     gap: 4px;
-    padding: 4px 4px 0 14px;
+    padding: 4px 4px 0 8px;
   }
   span {
     flex: 1;
@@ -120,7 +123,8 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  button {
+  header > button {
+    flex: none;
     display: grid;
     place-items: center;
     width: 28px;
@@ -132,11 +136,11 @@
     color: var(--c-muted);
     cursor: pointer;
   }
-  button:hover {
+  header > button:hover {
     background: var(--c-hover);
     color: var(--c-text);
   }
-  svg {
+  header > button svg {
     width: 16px;
     height: 16px;
     fill: none;
