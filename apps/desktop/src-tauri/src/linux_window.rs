@@ -71,6 +71,8 @@ pub fn place(w: &tauri::WebviewWindow, at: (i32, i32), size: (u32, u32), fixed: 
         let at = (at.0 / k, at.1 / k);
         let size = ((size.0 as i32 / k).max(1), (size.1 as i32 / k).max(1));
         if fixed && !gtk.is_mapped() {
+            // Пока X-окна нет, прозрачность до него не доходит.
+            gtk.realize();
             gtk.set_opacity(0.0);
         }
         ask(&gtk, at, size, fixed);
@@ -112,10 +114,10 @@ fn on_x11(g: &gtk::gdk::Window) -> bool {
 
 fn ask(gtk: &gtk::ApplicationWindow, at: (i32, i32), size: (i32, i32), fixed: bool) {
     let x11 = gtk.window().filter(on_x11);
-    if fixed {
-        // Окно неизменяемого размера GTK не делает ниже 200 px, поэтому
-        // размер держат одинаковые пределы. Напрямую — чтобы оконный менеджер
-        // узнал о них раньше, чем о новом размере.
+    // У окна неизменяемого размера пределы равны нынешнему размеру, и оконный
+    // менеджер прижал бы окно по нему. Новые пределы ставим прямо X-окну, чтобы
+    // он узнал о них раньше, чем о новом размере.
+    if fixed || !gtk.is_resizable() {
         let geometry = gtk::gdk::Geometry::new(
             size.0,
             size.1,
@@ -130,8 +132,11 @@ fn ask(gtk: &gtk::ApplicationWindow, at: (i32, i32), size: (i32, i32), fixed: bo
             gtk::gdk::Gravity::NorthWest,
         );
         let mask = gtk::gdk::WindowHints::MIN_SIZE | gtk::gdk::WindowHints::MAX_SIZE;
-        gtk.set_resizable(true);
-        gtk.set_geometry_hints(None::<&gtk::Widget>, Some(&geometry), mask);
+        if fixed {
+            // Неизменяемое окно GTK не делает ниже 200 px: держат пределы.
+            gtk.set_resizable(true);
+            gtk.set_geometry_hints(None::<&gtk::Widget>, Some(&geometry), mask);
+        }
         if let Some(g) = &x11 {
             g.set_geometry_hints(&geometry, mask);
         }
