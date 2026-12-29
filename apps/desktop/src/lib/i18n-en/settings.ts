@@ -429,8 +429,8 @@ const en: Record<string, string> = {
   'Звук напоминания': 'Reminder sound',
   'Время для дат без времени': 'Time for dates without a time',
   '«Завтра» сработает в этот час.': '“Tomorrow” goes off at this time.',
-  '«Универсальный доступ» выдан, вставка работает.': 'Accessibility access is granted, pasting works.',
-  'Вставка пока не работает: у Clipwire нет «Универсального доступа». Нажмите «Открыть настройки» и включите Clipwire в списке.':
-    'Pasting does not work yet: Clipwire has no Accessibility access. Press “Open Settings” and turn Clipwire on in the list.',
+  'Доступ выдан, вставка работает.': 'Access is granted, pasting works.',
+  'Вставка пока не работает: macOS не разрешила Clipwire нажимать клавиши. Нажмите «Открыть настройки» и включите его в открывшемся списке.':
+    'Pasting does not work yet: macOS has not allowed Clipwire to press keys. Press “Open Settings” and turn it on in the list that opens.',
 }
 export default en

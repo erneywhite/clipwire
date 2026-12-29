@@ -764,7 +764,8 @@ pub fn paste_allowed() -> bool {
     }
 }
 
-/// Открыть раздел «Универсальный доступ» в Системных настройках.
+/// Открыть раздел «Универсальный доступ» в Системных настройках. В интерфейсе
+/// раздел не называем: на macOS 27 у него другое имя.
 #[tauri::command]
 pub fn open_accessibility_settings(app: AppHandle) -> Result<(), String> {
     #[cfg(target_os = "macos")]
