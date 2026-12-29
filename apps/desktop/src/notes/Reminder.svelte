@@ -160,6 +160,7 @@
     padding: 12px 16px 16px;
     background: var(--c-surface);
     border: 1px solid var(--c-border);
+    border-radius: var(--radius-window);
   }
   p {
     margin: 0;

@@ -532,8 +532,51 @@ pub fn apply_window_background(app: &AppHandle, hex: &str) {
         if notes::is_window(&label) {
             let _ = w.set_background_color(Some(color));
         }
+        // Новый фон снова закрасил углы.
+        round_corners(&w);
     }
 }
+
+/// Скруглить окно без системной рамки: на macOS она одна и даёт углы. Радиус
+/// тот же, что `--radius-window` в `tokens.css`.
+#[cfg(target_os = "macos")]
+fn round_corners(w: &tauri::WebviewWindow) {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    if w.is_decorated().unwrap_or(true) {
+        return;
+    }
+    let win = w.clone();
+    let _ = w.run_on_main_thread(move || {
+        let Ok(ns) = win.ns_window() else {
+            return;
+        };
+        let ns = ns.cast::<AnyObject>();
+        // SAFETY: главный поток, окно живо, пока держим `win`; вид и слой
+        // проверены на null (`setWantsLayer` создаёт слой сразу).
+        unsafe {
+            let view: *mut AnyObject = msg_send![ns, contentView];
+            if view.is_null() {
+                return;
+            }
+            let _: () = msg_send![view, setWantsLayer: true];
+            let layer: *mut AnyObject = msg_send![view, layer];
+            if layer.is_null() {
+                return;
+            }
+            let _: () = msg_send![layer, setCornerRadius: 12.0f64];
+            let _: () = msg_send![layer, setMasksToBounds: true];
+            let clear: *mut AnyObject = msg_send![class!(NSColor), clearColor];
+            let _: () = msg_send![ns, setOpaque: false];
+            let _: () = msg_send![ns, setBackgroundColor: clear];
+            // Тень считается по видимой форме окна.
+            let _: () = msg_send![ns, invalidateShadow];
+        }
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+fn round_corners(_: &tauri::WebviewWindow) {}
 
 /// Последний цвет фона из темы, для окон, созданных после его выбора.
 static WINDOW_BACKGROUND: Mutex<Option<tauri::window::Color>> = Mutex::new(None);
@@ -627,6 +670,7 @@ pub fn ensure_window_as(
         builder = builder.background_color(color);
     }
     let w = builder.build().map_err(|e| e.to_string())?;
+    round_corners(&w);
     tracing::debug!("создано окно {label}");
     Ok((w, true))
 }

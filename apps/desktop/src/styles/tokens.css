@@ -26,6 +26,9 @@
   --radius-s: 6px;
   --radius-m: 8px;
   --radius-l: 12px;
+  /* Рамка окна повторяет его углы: на Windows их скругляет система, на macOS
+     само приложение, радиус тот же, что в `round_corners`. */
+  --radius-window: 0;
   --text-xs: 11px;
   --text-s: 12px;
   --text-m: 13px;
@@ -162,4 +165,8 @@
   --st-error: #d0393e;
   --st-paused: #7a7f88;
   --st-local: #2f7fc8;
+}
+
+:root[data-os='mac'] {
+  --radius-window: 12px;
 }

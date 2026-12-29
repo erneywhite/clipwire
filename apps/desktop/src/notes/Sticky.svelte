@@ -105,6 +105,7 @@
     flex-direction: column;
     background: var(--c-surface);
     border: 1px solid var(--c-border);
+    border-radius: var(--radius-window);
   }
   header {
     display: flex;
