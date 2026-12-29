@@ -28,6 +28,9 @@ const WINDOW_PREFIX: &str = "note-";
 /// Где стояли откреплённые окна: после перезапуска (в том числе ради
 /// обновления) они открываются снова.
 const WINDOWS_FILE: &str = "note-windows.json";
+/// Размер, до которого человек последний раз растянул окно заметки:
+/// `[ширина, высота]` в логических пикселях. С ним открываются следующие.
+const SIZE_FILE: &str = "note-window-size.json";
 /// Длина заголовка и строки под ним в списке, символов.
 const HEAD_CHARS: usize = 200;
 /// Больше строк список не показывает, остальное находит поиск.
@@ -556,16 +559,47 @@ pub fn remember(window: &Window) {
         h: s.height,
     };
     let id = window.label().trim_start_matches(WINDOW_PREFIX).to_string();
-    places(window.app_handle(), |l| {
+    let resized = places(window.app_handle(), |l| {
         // Закрытое окно не возвращать.
-        if let Some(old) = l.get_mut(&id) {
+        l.get_mut(&id).is_some_and(|old| {
+            let resized = (old.w, old.h) != (place.w, place.h);
             *old = place;
-        }
+            resized
+        })
     });
+    // Только если размер меняли: иначе окно, открытое раньше, вернуло бы свой.
+    if resized {
+        let s = s.to_logical::<f64>(window.scale_factor().unwrap_or(1.0));
+        let file = size_file(window.app_handle());
+        let res = serde_json::to_vec(&[s.width, s.height])
+            .map_err(anyhow::Error::from)
+            .and_then(|b| clipwire_agent::state::write_atomic(&file, &b));
+        if let Err(e) = res {
+            tracing::warn!("размер окна заметки не сохранился: {e:#}");
+        }
+    }
+}
+
+fn size_file(app: &AppHandle) -> std::path::PathBuf {
+    app.state::<AppState>().paths.dir.join(SIZE_FILE)
+}
+
+/// Размер нового окна в физических пикселях: прошлый выбор или из конфига, но
+/// не больше рабочей области `area`.
+fn new_size(saved: Option<[f64; 2]>, conf: (u32, u32), scale: f64, area: (u32, u32)) -> (u32, u32) {
+    let (w, h) = match saved {
+        Some([w, h]) if w.is_finite() && h.is_finite() => {
+            ((w * scale).round() as u32, (h * scale).round() as u32)
+        }
+        _ => conf,
+    };
+    (w.min(area.0), h.min(area.1))
 }
 
 /// Человек закрыл окно: после перезапуска его не открывать.
 pub fn forget(window: &Window) {
+    // Размер пригодится следующему окну.
+    remember(window);
     let id = window.label().trim_start_matches(WINDOW_PREFIX).to_string();
     places(window.app_handle(), |l| l.remove(&id));
 }
@@ -588,16 +622,30 @@ fn open_window(app: &AppHandle, id: &NoteId, focus: bool) -> CmdResult<()> {
         } else {
             // У курсора, но целиком на экране.
             let cursor = app.cursor_position().unwrap_or_default();
-            if let (Ok(Some(m)), Ok(s)) =
-                (app.monitor_from_point(cursor.x, cursor.y), w.outer_size())
-            {
+            if let (Ok(Some(m)), Ok(s), Ok(scale)) = (
+                app.monitor_from_point(cursor.x, cursor.y),
+                w.inner_size(),
+                w.scale_factor(),
+            ) {
                 let a = m.work_area();
+                let last = std::fs::read(size_file(app))
+                    .ok()
+                    .and_then(|b| serde_json::from_slice(&b).ok());
+                // Окно создано на другом мониторе, масштаб там может быть свой.
+                let k = m.scale_factor() / scale;
+                let conf = (
+                    (f64::from(s.width) * k).round() as u32,
+                    (f64::from(s.height) * k).round() as u32,
+                );
+                let (width, height) =
+                    new_size(last, conf, m.scale_factor(), (a.size.width, a.size.height));
                 let fit = |c: f64, start: i32, len: u32, size: u32| {
                     (c as i32).min(start + len as i32 - size as i32).max(start)
                 };
-                let x = fit(cursor.x, a.position.x, a.size.width, s.width);
-                let y = fit(cursor.y, a.position.y, a.size.height, s.height);
+                let x = fit(cursor.x, a.position.x, a.size.width, width);
+                let y = fit(cursor.y, a.position.y, a.size.height, height);
                 let _ = w.set_position(PhysicalPosition::new(x, y));
+                let _ = w.set_size(PhysicalSize::new(width, height));
             }
         }
     }
@@ -658,6 +706,24 @@ pub fn restore_windows(app: &AppHandle) {
 mod tests {
     use super::*;
     use clipwire_core::Note;
+
+    #[test]
+    fn window_size() {
+        let area = (2880, 1700);
+        assert_eq!(new_size(None, (780, 900), 1.5, area), (780, 900));
+        assert_eq!(
+            new_size(Some([700.0, 500.0]), (780, 900), 1.5, area),
+            (1050, 750)
+        );
+        assert_eq!(
+            new_size(Some([700.0, 5000.0]), (780, 900), 1.5, area),
+            (1050, 1700)
+        );
+        assert_eq!(
+            new_size(Some([f64::NAN, 1.0]), (780, 900), 1.0, area),
+            (780, 900)
+        );
+    }
 
     fn view(lines: Vec<Line>) -> View {
         View {
