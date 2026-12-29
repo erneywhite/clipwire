@@ -685,6 +685,9 @@ pub async fn return_and_paste(app: &AppHandle, label: &str, paste: bool) {
                 .unwrap_or_else(|e| e.into_inner())
         })
         .filter(|&prev| win::focus(prev));
+    // На macOS окно прячет `mac::return_and_paste`: без разрешения на вставку оно
+    // остаётся и объясняет, как его дать.
+    #[cfg(not(target_os = "macos"))]
     if let Some(w) = app.get_webview_window(label) {
         let _ = w.hide();
     }
