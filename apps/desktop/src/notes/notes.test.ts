@@ -2,6 +2,7 @@
 // Заметки: разметка, правки в редакторе, сохранение. Запуск:
 // node src/notes/notes.test.ts, как остальные *.test.ts.
 import { strict as assert } from 'node:assert'
+import { undo } from 'prosemirror-history'
 import { AllSelection, TextSelection, type Command, type EditorState } from 'prosemirror-state'
 import { KIND, newLine, NOTE_ROOM, noteSize, sameLines, type Line } from './lines.ts'
 import { inline, parse, plain, serialize } from './md.ts'
@@ -306,6 +307,16 @@ s = open(ln('a', 'npm ci'), ln('b', ''), ln('c', 'npm test'), ln('d', 'даль�
 s = run(sel(s, 3, 14), format('code'))
 assert.deepEqual(brief(s), ['#npm ci\n\nnpm test', '-дальше'], 'обычные строки становятся блоком')
 assert.equal(new Set(idsOf(s)).size, 2)
+s = open(ln('a', 'npm ci'), ln('b', 'npm test'))
+s = run(s.apply(s.tr.setSelection(new AllSelection(s.doc))), format('code'))
+assert.deepEqual(brief(s), ['#npm ci\nnpm test'], 'Ctrl+A')
+s = open(ln('a', 'npm ci'), ln('b', 'npm test'), ln('c', 'дальше'))
+s = run(sel(s, 1, 19), format('code'))
+assert.deepEqual(brief(s), ['#npm ci\nnpm test', '-дальше'], 'Shift+↓: последняя строка не выделена')
+s = open(ln('a', 'раз'), ln('b', 'два', 77))
+assert.deepEqual(brief(run(sel(s, 1, 9), format('code'))).length, 2, 'незнакомая строка в блок не уходит')
+s = open({ ...ln('a', 'раз'), ext: 'AAAA' }, ln('b', 'два'))
+assert.equal(toLines(run(sel(s, 1, 9), format('code')).doc)[0].ext, 'AAAA')
 
 // ── Сроки ──
 const tab = (l: Line, off = l.text.length) => key(at(open(l), 0, off), 'Tab')
@@ -339,6 +350,13 @@ assert.deepEqual([brief(s), toLines(s.doc)[0].due], [['.раздва'], null], '
 const moved = { ...dated, due: { ...dated.due, at: '2030-01-12T10:00' }, snooze: null }
 s = open(dated)
 assert.ok(sameLines(toLines(s.apply(replaceDoc(s, [moved])!).doc), [moved]))
+// Меняются одни метки: курсор на месте, набранное перед этим отменяется.
+s = at(open(dated, ln('b', 'ещё')), 0, 3)
+s = s.apply(s.tr.insertText('!'))
+s = s.apply(replaceDoc(s, [{ ...moved, text: 'раз!два' }, ln('b', 'ещё')])!)
+assert.equal(s.selection.from, 5)
+s = run(s, undo)
+assert.deepEqual([toLines(s.doc)[0].text, toLines(s.doc)[0].due!.at], ['раздва', moved.due.at])
 
 // Размер — по байтам UTF-8, с метками; длинная строка не размечается.
 assert.equal(noteSize([{ ...ln('a', 'яя'), ext: 'AAAA' }]), 4 + 3 + 24)

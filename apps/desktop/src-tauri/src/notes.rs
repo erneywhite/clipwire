@@ -223,7 +223,15 @@ fn line_from(d: LineDto) -> CmdResult<Line> {
         Some(_) => {}
     }
     match d.snooze {
-        None => l.ext.retain(|e| e.tag != line_ext::SNOOZE),
+        // Метку о прошлом сроке редактор не видел, и пропавшей она не считается:
+        // иначе `seen` разойдётся с сохранённым, и удалённая строка вернётся.
+        None if l
+            .ext_get::<Snooze>(line_ext::SNOOZE)
+            .is_some_and(|s| had.is_some_and(|d| d.minutes == s.due)) =>
+        {
+            l.ext.retain(|e| e.tag != line_ext::SNOOZE);
+        }
+        None => {}
         Some(until) => {
             let old = l.ext_get::<Snooze>(line_ext::SNOOZE).map(|s| s.until);
             let due = l.ext_get::<Due>(line_ext::DUE).map(|d| d.minutes);
@@ -562,7 +570,9 @@ pub fn remember(window: &Window) {
         return;
     };
     // Свёрнутое окно Windows ставит за край экрана.
-    if window.is_minimized().unwrap_or(false) || s.width == 0 {
+    // Развёрнутое на весь экран — не выбранный размер.
+    let full = window.is_maximized().unwrap_or(false) || window.is_fullscreen().unwrap_or(false);
+    if full || window.is_minimized().unwrap_or(false) || s.width == 0 {
         return;
     }
     let place = Place {
@@ -804,6 +814,30 @@ mod tests {
         })
         .unwrap();
         assert_eq!(cleared.ext, l.ext[..1]);
+    }
+
+    /// «Отложить» о прошлом сроке (его слили с «Готово» другого устройства)
+    /// проходит через редактор: иначе удалённая строка возвращалась бы.
+    #[test]
+    fn stale_snooze_survives_editor() {
+        let mut l = line(kind::TASK, "полить цветы", false);
+        let due = reminders::parse_due("2026-12-30T19:00", true, 1).unwrap();
+        l.ext_set(line_ext::DUE, &due);
+        let pass = |l: &Line| line_dto(l, &HashMap::new());
+        let snooze = |due| Snooze { until: 5, due };
+        l.ext_set(line_ext::SNOOZE, &snooze(due.minutes - 1440));
+        assert_eq!(pass(&l).snooze, None);
+        assert_eq!(line_from(pass(&l)).unwrap(), l);
+        // Действующее проходит тоже, а снятое в редакторе пропадает.
+        l.ext_set(line_ext::SNOOZE, &snooze(due.minutes));
+        assert_eq!(pass(&l).snooze, Some(5));
+        assert_eq!(line_from(pass(&l)).unwrap(), l);
+        let off = line_from(LineDto {
+            snooze: None,
+            ..pass(&l)
+        })
+        .unwrap();
+        assert_eq!(off.ext_get::<Snooze>(line_ext::SNOOZE), None);
     }
 
     /// Значок программы хранится в заметке один раз, а виден у всех вставок.

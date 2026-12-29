@@ -396,13 +396,17 @@ export const format =
   (state, dispatch) => {
     const { from, to, empty } = state.selection
     const parts: { pos: number; text: string; a: number; b: number }[] = []
+    const rows: { pos: number; node: Node }[] = []
     let plainLines = true
     state.doc.nodesBetween(from, to, (n, pos) => {
       if (n.type !== line && n.type !== task) {
         plainLines = false
         return false
       }
-      plainLines &&= n.type === line
+      // Выделение кончается в самом начале строки (Shift+↓): она ни при чём.
+      if (!empty && to === pos + 1 && from < pos) return false
+      plainLines &&= n.type === line && n.attrs.kind === KIND.text
+      rows.push({ pos, node: n })
       let [a, b] = [Math.max(0, from - pos - 1), Math.min(n.content.size, to - pos - 1)]
       const text = n.textContent
       // «** слово **» жирным не считается: пробелы по краям остаются снаружи.
@@ -416,12 +420,11 @@ export const format =
 
     // Несколько обычных строк кодом — это блок.
     if (mark === 'code' && parts.length > 1 && plainLines) {
-      const [first, last] = [state.doc.resolve(from), state.doc.resolve(to)]
-      const rows: string[] = []
-      state.doc.nodesBetween(from, to, (n) => (rows.push(n.textContent), false))
-      const text = rows.join('\n')
-      const at = first.before()
-      tr.replaceWith(at, last.after(), clip.create({ id: first.parent.attrs.id }, schema.text(text)))
+      const [first, last] = [rows[0], rows[rows.length - 1]]
+      const text = rows.map((r) => r.node.textContent).join('\n')
+      const at = first.pos
+      const { id, ext } = first.node.attrs
+      tr.replaceWith(at, last.pos + last.node.nodeSize, clip.create({ id, ext }, schema.text(text)))
       tr.setSelection(TextSelection.create(tr.doc, at + 1 + text.length))
       dispatch?.(tr.scrollIntoView())
       return true
@@ -535,10 +538,20 @@ export function addClip(state: EditorState, l: Line): Transaction {
  * курсор и отмена своих правок остаются на месте.
  */
 export function replaceDoc(state: EditorState, lines: Line[]): Transaction | null {
-  const next = toDoc(lines).content
-  const cur = state.doc.content
+  const doc = toDoc(lines)
+  const next = doc.content
+  // Сначала срок, галка и метки: замена всей строки увела бы из неё курсор и
+  // стёрла бы отмену набранного.
+  const byId = new Map<string, Node>()
+  next.forEach((n) => byId.set(n.attrs.id, n))
+  const tr = state.tr
+  state.doc.forEach((n, pos) => {
+    const to = byId.get(n.attrs.id)
+    if (to && to.type === n.type && !n.hasMarkup(to.type, to.attrs)) tr.setNodeMarkup(pos, null, to.attrs)
+  })
+  const cur = tr.doc.content
   const start = cur.findDiffStart(next)
-  if (start === null) return null
+  if (start === null) return tr.docChanged ? tr.setMeta('addToHistory', false) : null
   let { a, b } = cur.findDiffEnd(next)!
   // Одинаковые куски с двух сторон могли перекрыться («aa» → «aaa»).
   const over = start - Math.min(a, b)
@@ -546,8 +559,7 @@ export function replaceDoc(state: EditorState, lines: Line[]): Transaction | nul
     a += over
     b += over
   }
-  const doc = toDoc(lines)
-  return state.tr.replace(start, a, doc.slice(start, b)).setMeta('addToHistory', false)
+  return tr.replace(start, a, doc.slice(start, b)).setMeta('addToHistory', false)
 }
 
 export function createState(lines: Line[], labels: Labels): EditorState {

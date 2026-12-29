@@ -306,7 +306,7 @@ searches, Enter moves to the editor, Esc goes back.
 - `[]` and a space at the start of a line, or the **Task** button, make a task with a checkbox.
   Enter continues the list, an empty task ends it.
 - The row above the note makes the selected text or the word under the cursor bold, code or a link,
-  and a second press removes it. Several selected lines become a code block. In a detached note the
+  and a second press removes it. Several selected plain lines become a code block. In a detached note the
   same buttons are in the window header.
 - Light Markdown works: `` `code` ``, `**bold**` (Ctrl+B), `[link](https://…)`. A code block starts
   with three backticks and Enter. The line with the cursor shows its source text. Ctrl+click opens

@@ -23,6 +23,8 @@
   // svelte-ignore state_referenced_locally
   let repeat = $state(due?.repeat ?? REPEAT.none)
   let input: HTMLInputElement
+  /** Повтор сейчас взят из слов, а не с кнопки. */
+  let worded = false
 
   // Слова не тронуты: менять можно и повтор прошедшего срока.
   const found = $derived(due && words === was ? due : (findDue(words)?.due ?? null))
@@ -39,6 +41,9 @@
   function typed() {
     const r = findDue(words)?.due.repeat
     if (r) repeat = r
+    // «каждый день» из слов стёрли — кнопка тоже отпускается.
+    else if (worded) repeat = REPEAT.none
+    worded = !!r
   }
 
   function onkeydown(e: KeyboardEvent) {
