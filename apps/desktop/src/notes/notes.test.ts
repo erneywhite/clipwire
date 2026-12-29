@@ -298,6 +298,7 @@ assert.deepEqual(press('code', 'набери `ls` тут', 9), ['набери ls
 assert.deepEqual(press('link', 'наш сайт', 4, 8), ['наш [сайт](https://)', 'https://'])
 assert.deepEqual(press('link', 'см. https://x.org/a', 4, 19), ['см. [текст](https://x.org/a)', 'текст'])
 assert.deepEqual(press('link', 'наш [сайт](https://x.org)', 6), ['наш сайт', ''])
+assert.equal(press('link', 'наш [сайт](https://) тут', 11, 19)[0], 'наш сайт тут', 'второе нажатие снимает пустую ссылку')
 assert.equal(format('bold')(at(open(ln('a', 'код', KIND.clip)), 0, 1)), false, 'в блоке кода не работает')
 s = open(ln('a', 'раз'), ln('b', 'два', KIND.task), ln('c', ''))
 s = run(sel(s, 1, s.doc.content.size - 1), format('bold'))

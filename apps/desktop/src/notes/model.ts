@@ -433,7 +433,14 @@ export const format =
       return true
     }
 
-    const inside = parts.map((p) => inline(p.text).find((x) => x.kind === mark && x.marks.length > 0 && x.from <= p.a && p.b <= x.to))
+    // Второе нажатие «Ссылка»: адрес ещё пустой, и разбор её ссылкой не считает.
+    const blank = (text: string) =>
+      [...text.matchAll(/\[([^\]\n]+)\]\(https?:\/\/\)/g)].map((m) => {
+        const [from, to, close] = [m.index, m.index + m[0].length, m.index + 1 + m[1].length]
+        return { kind: 'link', from, to, marks: [[from, from + 1], [close, to]] as [number, number][] }
+      })
+    const tokens = (text: string) => (mark === 'link' ? [...blank(text), ...inline(text)] : inline(text))
+    const inside = parts.map((p) => tokens(p.text).find((x) => x.kind === mark && x.marks.length > 0 && x.from <= p.a && p.b <= x.to))
     if (inside.every(Boolean)) {
       parts.forEach((p, i) => {
         for (const [a, b] of [...inside[i]!.marks].reverse()) tr.delete(tr.mapping.map(p.pos + a), tr.mapping.map(p.pos + b))
