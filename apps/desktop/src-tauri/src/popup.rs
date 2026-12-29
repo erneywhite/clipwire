@@ -3,7 +3,7 @@
 use clipwire_agent::i18n::{tr, trf};
 use std::sync::Mutex;
 
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 use crate::AppState;
@@ -267,22 +267,13 @@ fn show_at(app: &AppHandle, opened: Opened) {
     };
 
     let place = placement();
-    let cursor = app
-        .cursor_position()
-        .unwrap_or(PhysicalPosition::new(0.0, 0.0));
+    let (under, cursor) = crate::cursor_monitor(app);
     // У трея — на главном мониторе: там панель со значком.
     let monitor = if place == Placement::Tray {
-        app.primary_monitor().ok().flatten()
+        app.primary_monitor().ok().flatten().or(under)
     } else {
-        app.monitor_from_point(cursor.x, cursor.y).ok().flatten()
-    }
-    .or_else(|| app.primary_monitor().ok().flatten())
-    // На Wayland у GTK нет «главного» монитора: тогда первый попавшийся.
-    .or_else(|| {
-        app.available_monitors()
-            .ok()
-            .and_then(|m| m.into_iter().next())
-    });
+        under
+    };
     let Some(monitor) = monitor else {
         tracing::debug!("окно вставки: монитор не найден, показываю как есть");
         let _ = w.center();
@@ -332,14 +323,14 @@ fn show_at(app: &AppHandle, opened: Opened) {
         area_x: ax,
         area_w: aw as u32,
     });
-    let _ = w.set_size(PhysicalSize::new(w_px as u32, h_px as u32));
+    crate::resize_to(&w, scale, w_px as u32, h_px as u32);
     match place {
         // Wayland: окно ставит оболочка, просьба лишь подсказка.
         Placement::Center => {
             let _ = w.center();
         }
         Placement::Cursor | Placement::Tray => {
-            let _ = w.set_position(PhysicalPosition::new(x, y));
+            crate::move_to(&w, scale, x, y);
         }
     }
     let protect = app
@@ -378,8 +369,8 @@ pub fn popup_preview(app: AppHandle, open: bool) -> String {
         return "right".into();
     };
     if !open {
-        let _ = w.set_size(PhysicalSize::new(b.w, b.h));
-        let _ = w.set_position(PhysicalPosition::new(b.x, b.y));
+        crate::resize_to(&w, b.scale, b.w, b.h);
+        crate::move_to(&w, b.scale, b.x, b.y);
         return "right".into();
     }
     let extra = (PREVIEW_WIDTH * b.scale) as i32;
@@ -389,8 +380,8 @@ pub fn popup_preview(app: AppHandle, open: bool) -> String {
     } else {
         ("left", b.x - extra)
     };
-    let _ = w.set_position(PhysicalPosition::new(x.max(b.area_x), b.y));
-    let _ = w.set_size(PhysicalSize::new(b.w + extra as u32, b.h));
+    crate::move_to(&w, b.scale, x.max(b.area_x), b.y);
+    crate::resize_to(&w, b.scale, b.w + extra as u32, b.h);
     side.into()
 }
 

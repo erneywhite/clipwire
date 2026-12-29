@@ -644,12 +644,8 @@ fn open_window(app: &AppHandle, id: &NoteId, focus: bool) -> CmdResult<()> {
             let _ = w.set_size(PhysicalSize::new(p.w, p.h));
         } else {
             // У курсора, но целиком на экране.
-            let cursor = app.cursor_position().unwrap_or_default();
-            if let (Ok(Some(m)), Ok(s), Ok(scale)) = (
-                app.monitor_from_point(cursor.x, cursor.y),
-                w.inner_size(),
-                w.scale_factor(),
-            ) {
+            let (monitor, cursor) = crate::cursor_monitor(app);
+            if let (Some(m), Ok(s), Ok(scale)) = (monitor, w.inner_size(), w.scale_factor()) {
                 let a = m.work_area();
                 let last = std::fs::read(size_file(app))
                     .ok()
@@ -667,8 +663,8 @@ fn open_window(app: &AppHandle, id: &NoteId, focus: bool) -> CmdResult<()> {
                 };
                 let x = fit(cursor.x, a.position.x, a.size.width, width);
                 let y = fit(cursor.y, a.position.y, a.size.height, height);
-                let _ = w.set_position(PhysicalPosition::new(x, y));
-                let _ = w.set_size(PhysicalSize::new(width, height));
+                crate::move_to(&w, m.scale_factor(), x, y);
+                crate::resize_to(&w, m.scale_factor(), width, height);
             }
         }
     }

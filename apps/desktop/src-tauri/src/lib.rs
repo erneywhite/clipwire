@@ -631,6 +631,52 @@ pub fn ensure_window_as(
     Ok((w, true))
 }
 
+/// Монитор, на котором курсор, и место курсора в пикселях этого монитора. Нет
+/// такого — главный, а без главного (Wayland) первый попавшийся.
+///
+/// На macOS tao отдаёт курсор в пикселях с масштабом главного монитора, а
+/// монитор ищет по точкам: на Retina прямой поиск почти всегда промахивается.
+pub fn cursor_monitor(app: &AppHandle) -> (Option<tauri::Monitor>, tauri::PhysicalPosition<f64>) {
+    let cursor = app.cursor_position().unwrap_or_default();
+    let primary = app.primary_monitor().ok().flatten();
+    let k = match &primary {
+        Some(m) if cfg!(target_os = "macos") => m.scale_factor(),
+        _ => 1.0,
+    };
+    let (x, y) = (cursor.x / k, cursor.y / k);
+    if let Ok(Some(m)) = app.monitor_from_point(x, y) {
+        let k = if cfg!(target_os = "macos") {
+            m.scale_factor()
+        } else {
+            1.0
+        };
+        return (Some(m), tauri::PhysicalPosition::new(x * k, y * k));
+    }
+    let any = || app.available_monitors().ok()?.into_iter().next();
+    (primary.or_else(any), cursor)
+}
+
+/// Поставить окно в точку монитора с масштабом `scale`. macOS пересчитывает
+/// пиксели по монитору, где окно стоит сейчас, а не куда его ставят.
+pub fn move_to(w: &tauri::WebviewWindow, scale: f64, x: i32, y: i32) {
+    let p = tauri::PhysicalPosition::new(x, y);
+    let _ = if cfg!(target_os = "macos") {
+        w.set_position(p.to_logical::<f64>(scale))
+    } else {
+        w.set_position(p)
+    };
+}
+
+/// Размер окна в пикселях монитора с масштабом `scale`, см. [`move_to`].
+pub fn resize_to(w: &tauri::WebviewWindow, scale: f64, width: u32, height: u32) {
+    let s = tauri::PhysicalSize::new(width, height);
+    let _ = if cfg!(target_os = "macos") {
+        w.set_size(s.to_logical::<f64>(scale))
+    } else {
+        w.set_size(s)
+    };
+}
+
 /// Включена ли «Скрывать окна при демонстрации экрана».
 fn hide_from_capture(app: &AppHandle) -> bool {
     app.state::<AppState>()
