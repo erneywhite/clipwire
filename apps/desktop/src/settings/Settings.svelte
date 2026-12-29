@@ -620,6 +620,19 @@
     await getCurrentWindow().close()
   }
 
+  // macOS: null — ещё не спросили систему.
+  let pasteAllowed = $state<boolean | null>(null)
+  $effect(() => {
+    if (!isMac) return
+    // Доступ выдают в Системных настройках, события об этом нет: спрашивать,
+    // пока раздел открыт.
+    if (section !== 'general') return
+    const ask = () => api.pasteAllowed().then((v) => (pasteAllowed = v)).catch(() => {})
+    void ask()
+    const timer = setInterval(ask, 2000)
+    return () => clearInterval(timer)
+  })
+
   onMount(() => {
     // Свежая страница: несохранённой формы нет (могла остаться от
     // перезагрузки при смене языка).
@@ -777,6 +790,16 @@
               checked={s.paste_into_active}
               onchange={(v) => save({ paste_into_active: v })}
             />
+            {#if isMac && s.paste_into_active && pasteAllowed !== null}
+              <div class="access">
+                {#if pasteAllowed}
+                  <p class="hint">{t('«Универсальный доступ» выдан, вставка работает.')}</p>
+                {:else}
+                  <p role="alert">{t('Вставка пока не работает: у Clipwire нет «Универсального доступа». Нажмите «Открыть настройки» и включите Clipwire в списке.')}</p>
+                  <button onclick={() => api.openAccessibilitySettings().catch((e) => (error = String(e)))}>{t('Открыть настройки')}</button>
+                {/if}
+              </div>
+            {/if}
           {/if}
           <Toggle
             label={t('Вставлять без форматирования')}
@@ -1632,6 +1655,20 @@
     margin-top: var(--space-3);
   }
   .buttons,
+  .access {
+    display: flex;
+    gap: var(--space-3);
+    align-items: center;
+    padding: 11px 0;
+    font-size: var(--text-s);
+  }
+  .access p {
+    margin: 0;
+    flex: 1;
+  }
+  .access button {
+    flex: none;
+  }
   .confirm {
     display: flex;
     flex-wrap: wrap;

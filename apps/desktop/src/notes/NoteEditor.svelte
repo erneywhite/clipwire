@@ -31,7 +31,7 @@
     autofocus?: boolean
     /** Откреплённое окно: без ряда кнопок. */
     compact?: boolean
-    /** Двойной щелчок по вставке из буфера. */
+    /** Кнопка у вставки из буфера. */
     onclip: (text: string) => void
     oncreated?: (id: string) => void
     ongone?: () => void
@@ -124,9 +124,17 @@
 
   function clipView(node: Node): NodeView {
     const dom = el('div', 'clip')
-    dom.title = compact ? t('Двойной щелчок — скопировать') : t('Двойной щелчок — вставить в прежнее окно')
     const contentDOM = el('pre', '')
-    dom.append(contentDOM)
+    const paste = el('button', 'clip-paste')
+    paste.type = 'button'
+    paste.contentEditable = 'false'
+    paste.textContent = compact ? t('Скопировать') : t('Вставить')
+    if (!compact) paste.title = t('Вставить в прежнее окно')
+    // Курсор остаётся в тексте.
+    paste.addEventListener('mousedown', (e) => e.preventDefault())
+    paste.addEventListener('click', () => onclip(node.textContent))
+    paste.hidden = !node.textContent
+    dom.append(contentDOM, paste)
     if (node.attrs.app) {
       const from = el('div', 'clip-from')
       from.contentEditable = 'false'
@@ -143,7 +151,13 @@
     return {
       dom,
       contentDOM,
-      update: (n) => n.type === node.type && n.attrs.app?.name === node.attrs.app?.name,
+      update(n) {
+        if (n.type !== node.type || n.attrs.app?.name !== node.attrs.app?.name) return false
+        node = n
+        paste.hidden = !n.textContent
+        return true
+      },
+      stopEvent: (e) => e.target === paste,
       ignoreMutation: (m) => m.type !== 'selection' && !contentDOM.contains(m.target),
     }
   }
@@ -187,11 +201,6 @@
         return true
       },
       clipboardTextSerializer: copyText,
-      handleDoubleClickOn(_v, _pos, node, _nodePos, _e, direct) {
-        if (!direct || node.type.name !== 'clip' || !node.textContent) return false
-        onclip(node.textContent)
-        return true
-      },
       handleClick(_v, pos, e) {
         if (!(isMac ? e.metaKey : e.ctrlKey)) return false
         const at$ = v.state.doc.resolve(pos)
@@ -380,6 +389,7 @@
     text-decoration: line-through;
   }
   .doc :global(.clip) {
+    position: relative;
     margin: 6px 0;
     padding: 8px 12px;
     border-radius: var(--radius-m);
@@ -390,6 +400,23 @@
     font: 400 var(--text-s) / 1.5 var(--font-mono);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+  }
+  .doc :global(.clip-paste) {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    padding: 2px 8px;
+    border: 1px solid var(--c-border);
+    border-radius: 6px;
+    background: var(--c-surface);
+    color: var(--c-text);
+    font: 400 var(--text-xs) / 1.5 var(--font-ui);
+    cursor: pointer;
+    opacity: 0;
+  }
+  .doc :global(.clip:hover .clip-paste),
+  .doc :global(.clip-paste:focus-visible) {
+    opacity: 1;
   }
   .doc :global(.clip-from) {
     display: flex;
@@ -414,10 +441,6 @@
     padding: 1px 4px;
   }
   .doc :global(.md-bold) {
-    font-weight: 500;
-  }
-  /* В заголовке текст и так 500. */
-  .doc :global(p:first-child .md-bold) {
     font-weight: 700;
   }
   .doc :global(.md-link) {

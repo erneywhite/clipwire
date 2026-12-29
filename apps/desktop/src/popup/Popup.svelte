@@ -632,7 +632,7 @@
     openNote(notes[i < 0 ? 0 : (i + d + notes.length) % notes.length].id)
   }
 
-  /** Двойной щелчок по вставке в заметке: вставить её в прежнее окно. */
+  /** «Вставить» у вставки в заметке: в прежнее окно. */
   async function pasteClip(text: string) {
     await noteEditor?.flush()
     try {
@@ -1322,7 +1322,7 @@
     {/if}
     {#if needAccess}
       <div class="access" role="alert">
-        <p>{t('Скопировано в буфер — вставьте сами (Cmd+V). Чтобы Clipwire вставлял сразу, разрешите ему «Универсальный доступ» в Системных настройках.')}</p>
+        <p>{t('Скопировано в буфер, вставьте сами (Cmd+V). Чтобы Clipwire вставлял сразу, нажмите «Открыть настройки» и включите его в списке «Универсальный доступ».')}</p>
         <button onclick={() => api.openAccessibilitySettings().catch((e) => (error = String(e)))}>{t('Открыть настройки')}</button>
       </div>
     {/if}

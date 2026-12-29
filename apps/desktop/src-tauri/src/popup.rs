@@ -747,12 +747,27 @@ pub async fn return_and_paste(app: &AppHandle, label: &str, paste: bool) {
     }
 }
 
+/// macOS: может ли Clipwire нажимать клавиши в чужих окнах. На других ОС
+/// такого разрешения нет.
+#[tauri::command]
+pub fn paste_allowed() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        mac::trusted()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
 /// Открыть раздел «Универсальный доступ» в Системных настройках.
 #[tauri::command]
 pub fn open_accessibility_settings(app: AppHandle) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         use tauri_plugin_opener::OpenerExt;
+        mac::request_access();
         app.opener()
             .open_url(mac::ACCESSIBILITY_URL, None::<&str>)
             .map_err(|e| e.to_string())
@@ -804,14 +819,16 @@ mod mac {
         fn AXIsProcessTrustedWithOptions(options: *const std::ffi::c_void) -> u8;
     }
 
-    fn trusted() -> bool {
+    pub fn trusted() -> bool {
         // SAFETY: функция без аргументов, только читает состояние.
         unsafe { AXIsProcessTrusted() != 0 }
     }
 
     /// Попросить систему добавить программу в список «Универсального
-    /// доступа» и показать свой запрос (macOS показывает его один раз).
-    fn prompt_access() {
+    /// доступа». Свой запрос macOS показывает не всегда (на 27 не показала ни
+    /// разу), а фокус при этом забирает, и окно вставки прячется. Поэтому
+    /// зовётся только с кнопки, которая и так ведёт в настройки.
+    pub fn request_access() {
         let dict = NSDictionary::from_slices(
             &[&*NSString::from_str("AXTrustedCheckOptionPrompt")],
             &[&*NSNumber::new_bool(true)],
@@ -830,7 +847,6 @@ mod mac {
         let act = action(paste, trusted(), label);
         tracing::debug!(?act, ?prev, "вставка в прежнюю программу");
         if act == Action::AskAccess {
-            prompt_access();
             let _ = app.emit_to(label, "clipwire://need-accessibility", ());
             return;
         }

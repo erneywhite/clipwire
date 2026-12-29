@@ -59,8 +59,8 @@ const en: Record<string, string> = {
   'Файлы': 'Files',
   'Файлы ещё скачиваются': 'Files are still downloading',
   'Открыть настройки': 'Open Settings',
-  'Скопировано в буфер — вставьте сами (Cmd+V). Чтобы Clipwire вставлял сразу, разрешите ему «Универсальный доступ» в Системных настройках.':
-    'Copied to the clipboard — paste it yourself (Cmd+V). To let Clipwire paste right away, allow it under Accessibility in System Settings.',
+  'Скопировано в буфер, вставьте сами (Cmd+V). Чтобы Clipwire вставлял сразу, нажмите «Открыть настройки» и включите его в списке «Универсальный доступ».':
+    'Copied to the clipboard, paste it yourself (Cmd+V). To let Clipwire paste right away, press “Open Settings” and turn it on in the Accessibility list.',
   'Сначала дождитесь, пока скачаются файлы другой записи': 'Wait until the files of the other item finish downloading',
   'Поиск по истории': 'Search history',
   'История': 'History',
@@ -143,8 +143,8 @@ const en: Record<string, string> = {
   'Пункт': 'Task',
   'Из буфера': 'From clipboard',
   'Открепить заметку': 'Detach note',
-  'Двойной щелчок — скопировать': 'Double-click to copy',
-  'Двойной щелчок — вставить в прежнее окно': 'Double-click to paste into the previous window',
+  'Скопировать': 'Copy',
+  'Вставить в прежнее окно': 'Paste into the previous window',
   'Ctrl и щелчок — открыть ссылку': 'Ctrl and click to open the link',
   '⌘ и щелчок — открыть ссылку': '⌘ and click to open the link',
   'другой вариант с «{device}»': 'another version from “{device}”',

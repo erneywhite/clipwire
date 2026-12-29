@@ -417,5 +417,8 @@ const en: Record<string, string> = {
 
   'Убрать': 'Remove',
   'Не назначено': 'Not set',
+  '«Универсальный доступ» выдан, вставка работает.': 'Accessibility access is granted, pasting works.',
+  'Вставка пока не работает: у Clipwire нет «Универсального доступа». Нажмите «Открыть настройки» и включите Clipwire в списке.':
+    'Pasting does not work yet: Clipwire has no Accessibility access. Press “Open Settings” and turn Clipwire on in the list.',
 }
 export default en

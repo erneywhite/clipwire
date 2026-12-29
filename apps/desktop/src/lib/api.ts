@@ -670,6 +670,8 @@ export const api = {  settings: () => invoke<Settings>('get_settings'),
   pasteText: (text: string, intoActive?: boolean) => invoke<void>('popup_paste_text', { text, intoActive }),
   /** macOS: раздел «Универсальный доступ» в Системных настройках. */
   openAccessibilitySettings: () => invoke<void>('open_accessibility_settings'),
+  /** macOS: разрешение «Универсальный доступ» выдано; на других ОС всегда true. */
+  pasteAllowed: () => invoke<boolean>('paste_allowed'),
   update: (id: string, text: string) => invoke<void>('history_update', { id, text }),
   preview: (open: boolean) => invoke<'left' | 'right'>('popup_preview', { open }),
   notesList: (query: string) => invoke<{ rows: NoteRow[]; more: boolean }>('notes_list', { query }),

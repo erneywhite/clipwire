@@ -756,6 +756,7 @@ pub fn run() {
         ))
         .invoke_handler(tauri::generate_handler![
             popup::open_accessibility_settings,
+            popup::paste_allowed,
             commands::get_status,
             commands::set_paused,
             commands::invite_code,
