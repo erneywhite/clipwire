@@ -21,6 +21,7 @@ Clipwire is a free, open-source (AGPL-3.0) shared clipboard for desktop computer
 - File storage: server disk, S3-compatible storage or SFTP.
 - Works without a server as a local, encrypted clipboard history with retention up to "forever".
 - Paste window next to the mouse cursor with search, pins, previews and an image editor.
+- Notes (since 0.13.0): a tab in the paste window with tasks, light Markdown and copied text, shared by all devices in the group. Encrypted with the group key; work offline and without a server; syncing needs server 0.13.0 or newer (protocol clipwire/14). A note can be detached into a small window on top of the others. No images or files in notes yet. AI tools cannot see notes.
 - Exclusions by file extension, name, mask or size; honours .gitignore in copied folders; password managers excluded by default.
 - Can import history from Paste (macOS).
 - AI tools over MCP (since 0.10.0): Claude Code, Codex, Cursor, Claude Desktop, VS Code and other MCP clients can search the clipboard history and, if the user allows, save text to it. Off by default; the user chooses entry kinds and how many days of history the AI sees; entries that look like passwords and keys are hidden; new clients and clipboard writes need the user's consent; every request goes to an access log. The MCP server is the Clipwire executable itself started with --mcp.

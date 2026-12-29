@@ -23,6 +23,7 @@ const en = {
     items: [
       ['top', 'Start'],
       ['how', 'How it works'],
+      ['notes', 'Notes'],
       ['security', 'Encryption'],
       ['ai', 'AI tools'],
       ['exclusions', 'Exclusions'],
@@ -100,7 +101,7 @@ const en = {
 
   how: {
     title: 'What travels over the wire',
-    lead: 'Whatever you copy shows up on your other devices a moment later, in a history you can search.',
+    lead: 'Whatever you copy shows up on your other devices a moment later, in a history you can search. Notes take the same route.',
     steps: [
       {
         key: 'rich',
@@ -166,6 +167,45 @@ const en = {
       badUrl: 'https://accounts.example.com/reset?token=8f2c…',
       badNote: 'looks single-use, not fetched',
     },
+  },
+
+  notes: {
+    title: 'Notes on all your computers',
+    lead: 'The third tab of the paste window: a list on the left, an editor on the right. A note started on one computer opens on the others in the group. Notes also work offline and without a group.',
+    tab: 'Notes',
+    search: 'Search notes',
+    add: 'New',
+    sceneLabel:
+      'Animation: a task typed into a note on work-pc appears in the same note on macbook, and a task checked on macbook gets checked on work-pc.',
+    devA: 'work-pc · paste window',
+    devB: 'macbook · detached note',
+    list: [
+      { title: 'Server move', excerpt: 'Back up the database', meta: 'This device · now' },
+      { title: 'Weekend trip', excerpt: 'Tent, sleeping bags, stove', meta: 'macbook · 3 h' },
+      { title: 'Questions for Thursday', excerpt: 'Who books the room?', meta: 'This device · yesterday' },
+    ],
+    /** {n} — сколько пунктов отмечено, {m} — сколько всего. */
+    count: '{n} of {m}',
+    done: 'Back up the database',
+    check: ['Check it with ', 'tar -tzf', ''],
+    clip: 'docker compose pull && docker compose up -d',
+    clipFrom: 'Terminal',
+    typed: 'Tell the team it is done',
+    saving: 'saving',
+    status: 'saved · on the server',
+    btnTask: 'Task',
+    btnClip: 'From clipboard',
+    facts: [
+      'Ctrl+N opens a new note. A system-wide shortcut for any program is set under Keys.',
+      'Type [] and a space to get a task with a checkbox. Code, bold text and links use Markdown.',
+      '“Add to note” in an entry’s menu puts copied text into a note. From there it can be pasted back into the previous window.',
+      'A detached note stays in a small window on top of the others and is still there after a restart.',
+      'If two devices changed a note while offline, the edits are merged line by line. When both changed the same line, both versions stay.',
+      'Notes are encrypted with the group key. The server sees only how many there are, their size and when they change. AI tools cannot see notes.',
+    ],
+    limit: 'Notes hold text only, no images or files yet. Syncing them needs server 0.13.0 or newer; with an older one they stay on the device.',
+    guide: 'More about notes',
+    guideHref: 'https://github.com/erneywhite/clipwire#notes',
   },
 
   security: {
@@ -377,7 +417,11 @@ const en = {
       },
       {
         q: 'What can it sync?',
-        a: 'Plain and formatted text (HTML and RTF), images, files and folders. Files up to 100 MB are uploaded right away by default, larger ones are pulled from the source computer when you paste. Files can be stored on the server disk, in S3-compatible storage or on SFTP.',
+        a: 'Plain and formatted text (HTML and RTF), images, files and folders, and also notes. Files up to 100 MB are uploaded right away by default, larger ones are pulled from the source computer when you paste. Files can be stored on the server disk, in S3-compatible storage or on SFTP.',
+      },
+      {
+        q: 'Does Clipwire have notes?',
+        a: 'Yes, since version 0.13.0. Notes live in the third tab of the paste window: text, tasks with checkboxes, light Markdown and copied text. They are the same on every device in the group, are encrypted with the group key and also work offline and without a server. Syncing needs server 0.13.0 or newer. There are no images or files in notes yet, and AI tools cannot see them.',
       },
       {
         q: 'Can AI assistants use my clipboard history?',
@@ -417,6 +461,7 @@ const ru: Strings = {
     items: [
       ['top', 'Начало'],
       ['how', 'Как работает'],
+      ['notes', 'Заметки'],
       ['security', 'Шифрование'],
       ['ai', 'ИИ-инструменты'],
       ['exclusions', 'Исключения'],
@@ -494,7 +539,7 @@ const ru: Strings = {
 
   how: {
     title: 'Что едет по проводу',
-    lead: 'Всё скопированное через мгновение появляется на остальных устройствах, в истории с поиском.',
+    lead: 'Всё скопированное через мгновение появляется на остальных устройствах, в истории с поиском. Заметки идут тем же путём.',
     steps: [
       {
         key: 'rich',
@@ -559,6 +604,44 @@ const ru: Strings = {
       badUrl: 'https://accounts.example.com/reset?token=8f2c…',
       badNote: 'похоже на одноразовую, не загружается',
     },
+  },
+
+  notes: {
+    title: 'Заметки на всех твоих компьютерах',
+    lead: 'Третья вкладка окна вставки: слева список, справа редактор. Заметка, начатая на одном компьютере, открывается и на остальных в группе. Без связи и без группы заметки тоже работают.',
+    tab: 'Заметки',
+    search: 'Найти в заметках',
+    add: 'Новая',
+    sceneLabel:
+      'Анимация: пункт, набранный в заметке на work-pc, появляется в той же заметке на macbook, а пункт, отмеченный на macbook, отмечается и на work-pc.',
+    devA: 'work-pc · окно вставки',
+    devB: 'macbook · откреплённая заметка',
+    list: [
+      { title: 'Переезд сервера', excerpt: 'Снять копию базы', meta: 'Это устройство · сейчас' },
+      { title: 'Поход на выходных', excerpt: 'Палатка, спальники, горелка', meta: 'macbook · 3 ч' },
+      { title: 'Вопросы на четверг', excerpt: 'Кто бронирует переговорную?', meta: 'Это устройство · вчера' },
+    ],
+    count: '{n} из {m}',
+    done: 'Снять копию базы',
+    check: ['Проверить её через ', 'tar -tzf', ''],
+    clip: 'docker compose pull && docker compose up -d',
+    clipFrom: 'Терминал',
+    typed: 'Написать своим, что всё готово',
+    saving: 'сохраняется',
+    status: 'сохранено · есть на сервере',
+    btnTask: 'Пункт',
+    btnClip: 'Из буфера',
+    facts: [
+      'Ctrl+N открывает новую заметку. Сочетание, которое сработает из любой программы, назначается в «Клавишах».',
+      'Набери [] и пробел, и получится пункт с галкой. Код, жирный текст и ссылки пишутся в Markdown.',
+      '«В заметку» в меню записи добавляет скопированный текст. Из заметки его можно вставить обратно в прежнее окно.',
+      'Откреплённая заметка висит в маленьком окне поверх остальных и остаётся там после перезапуска.',
+      'Если заметку поменяли на двух устройствах без связи, правки соединяются построчно. Когда изменена одна и та же строка, остаются оба варианта.',
+      'Заметки зашифрованы ключом группы. Сервер видит их число, размер и время правок, а ИИ-инструменты не видят заметок совсем.',
+    ],
+    limit: 'В заметках пока только текст, без картинок и файлов. Для синхронизации нужен сервер 0.13.0 или новее, со старым заметки остаются на устройстве.',
+    guide: 'Подробнее о заметках',
+    guideHref: 'https://github.com/erneywhite/clipwire/blob/main/README.ru.md#заметки',
   },
 
   security: {
@@ -769,7 +852,11 @@ const ru: Strings = {
       },
       {
         q: 'Что синхронизируется?',
-        a: 'Обычный текст и текст с оформлением (HTML и RTF), картинки, файлы и папки. Файлы до 100 МБ по умолчанию сразу заливаются в хранилище, крупные приходят с исходного компьютера в момент вставки. Файлы хранятся на диске сервера, в S3-совместимом хранилище или на SFTP.',
+        a: 'Обычный текст и текст с оформлением (HTML и RTF), картинки, файлы и папки, а ещё заметки. Файлы до 100 МБ по умолчанию сразу заливаются в хранилище, крупные приходят с исходного компьютера в момент вставки. Файлы хранятся на диске сервера, в S3-совместимом хранилище или на SFTP.',
+      },
+      {
+        q: 'Есть ли в Clipwire заметки?',
+        a: 'Да, с версии 0.13.0. Они в третьей вкладке окна вставки: текст, пункты с галками, лёгкий Markdown и вставки из буфера. Заметки одинаковы на всех устройствах группы, зашифрованы её ключом и работают без связи и без сервера. Для синхронизации нужен сервер 0.13.0 или новее. Картинок и файлов в заметках пока нет, ИИ-инструменты заметок не видят.',
       },
       {
         q: 'Могут ли ИИ-ассистенты пользоваться историей буфера?',

@@ -686,6 +686,85 @@ function initTry() {
   render();
 }
 
+// Заметки: набранное на одном компьютере приходит на второй, отмеченное на втором — обратно.
+function notesScene(vertical: boolean, still: boolean) {
+  const root = $('[data-notes]');
+  const line = $('[data-notes-line] i', root);
+  const count = $('[data-note-count]', root);
+  const status = $('[data-note-status]', root);
+  const [a, b] = ['a', 'b'].map((side) => {
+    const doc = $(`[data-note-doc="${side}"]`, root);
+    return { check: $('[data-note-check]', doc), row: $('[data-note-new]', doc), text: $('[data-note-typed]', doc) };
+  });
+  const full = a.text.dataset.full ?? (a.text.dataset.full = a.text.textContent!);
+  const setCount = (n: number, m: number) =>
+    (count.textContent = count.dataset.tpl!.replace('{n}', String(n)).replace('{m}', String(m)));
+  // Ненабранный хвост остаётся в строке невидимым: перенос на вторую строку виден заранее.
+  const type = (n: number) => {
+    const rest = document.createElement('span');
+    rest.style.visibility = 'hidden';
+    rest.textContent = full.slice(n);
+    a.text.replaceChildren(full.slice(0, n), rest);
+  };
+  const reset = () => {
+    [a, b].forEach((s) => s.check.classList.remove('done'));
+    type(0);
+    setCount(1, 2);
+    status.textContent = status.dataset.ok!;
+    gsap.set([a.row, b.row], { autoAlpha: 0, y: 0 });
+  };
+  if (still) {
+    // Готовый кадр из разметки; возвращаем его, если «меньше движения» включили на ходу.
+    [a, b].forEach((s) => s.check.classList.add('done'));
+    a.text.textContent = full;
+    setCount(2, 3);
+    status.textContent = status.dataset.ok!;
+    return;
+  }
+  const scale = vertical ? 'scaleY' : 'scaleX';
+  // Импульс по проводу: заполняет линию от отправителя и уходит к получателю.
+  const pulse = (toB: boolean) => {
+    const [from, to] = vertical ? ['center top', 'center bottom'] : ['left center', 'right center'];
+    return gsap
+      .timeline()
+      .set(line, { transformOrigin: toB ? from : to, [scale]: 0 })
+      .to(line, { [scale]: 1, duration: 0.35, ease: 'power2.in' })
+      .set(line, { transformOrigin: toB ? to : from })
+      .to(line, { [scale]: 0, duration: 0.35, ease: 'power2.out' });
+  };
+
+  reset();
+  gsap.set(line, { scaleX: vertical ? 1 : 0, scaleY: vertical ? 0 : 1 });
+  const tl = gsap.timeline({ repeat: -1, paused: true, onRepeat: reset });
+  tl.to(a.row, { autoAlpha: 1, duration: 0.2 }, 0.8)
+    .call(() => {
+      setCount(1, 3);
+      status.textContent = status.dataset.busy!;
+    })
+    .addLabel('type', '+=0.2');
+  for (let i = 1; i <= full.length; i++) tl.call(() => type(i), undefined, `type+=${(i * 0.055).toFixed(3)}`);
+  tl.call(() => (status.textContent = status.dataset.ok!), undefined, '+=0.4')
+    .add(pulse(true))
+    .fromTo(b.row, { autoAlpha: 0, y: 6 }, { autoAlpha: 1, y: 0, duration: 0.35, ease: 'power2.out' }, '-=0.3')
+    .call(() => b.check.classList.add('done'), undefined, '+=1.4')
+    .add(pulse(false), '+=0.3')
+    .call(
+      () => {
+        a.check.classList.add('done');
+        setCount(2, 3);
+      },
+      undefined,
+      '-=0.3',
+    )
+    .to({}, { duration: 4 });
+  ScrollTrigger.create({
+    trigger: root,
+    start: 'top 85%',
+    end: 'bottom 10%',
+    onToggle: (s) => (s.isActive ? tl.play() : tl.pause()),
+  });
+}
+
 // ИИ-инструменты: агент спрашивает, человек разрешает, Clipwire отдаёт только разрешённое.
 // Один таймлайн по кругу; работает, пока блок на экране.
 function aiScene(still: boolean) {
@@ -1042,6 +1121,7 @@ mm.add(
       heroStatic();
       laneStatic();
       cryptTimeline(false, true);
+      notesScene(!wide, true);
       aiScene(true);
       return;
     }
@@ -1067,6 +1147,7 @@ mm.add(
     cryptTimeline(wide, false);
     buildLane();
     localScene();
+    notesScene(!wide, false);
     aiScene(false);
     gsap.from('[data-code] .cl', {
       autoAlpha: 0,
