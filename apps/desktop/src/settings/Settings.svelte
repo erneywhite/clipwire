@@ -620,6 +620,18 @@
     await getCurrentWindow().close()
   }
 
+  let remindSystem = $state(false)
+  api.remindersSystemDefault().then((v) => (remindSystem = v)).catch(() => {})
+
+  /** «9», «9:30», «0930»; непонятное возвращается к прежнему. */
+  function setRemindTime(e: Event & { currentTarget: HTMLInputElement }) {
+    const m = /^(\d{1,2})(?:[:. ]?(\d{2}))?$/.exec(e.currentTarget.value.trim())
+    const [h, min] = [Number(m?.[1] ?? 99), Number(m?.[2] ?? 0)]
+    const v = h < 24 && min < 60 ? `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}` : s!.remind_time
+    e.currentTarget.value = v
+    if (v !== s!.remind_time) void save({ remind_time: v })
+  }
+
   // macOS: null — ещё не спросили систему.
   let pasteAllowed = $state<boolean | null>(null)
   $effect(() => {
@@ -816,6 +828,38 @@
               onchange={(v) => save({ image_as_file: v })}
             />
           {/if}
+        </div>
+
+        <h2>{t('Напоминания')}</h2>
+        <div class="card">
+          <Toggle
+            label={t('Напоминать на этом устройстве')}
+            hint={t('О пунктах заметок, у которых есть дата. Остальные устройства группы напоминают сами.')}
+            checked={s.remind_here}
+            onchange={(v) => save({ remind_here: v })}
+          />
+          {#if s.remind_here}
+            <div class="remind">
+              <span class="text">
+                <span>{t('Показывать')}</span>
+                <span class="hint">{t('Своё окно висит в углу до ответа. Системные уведомления слушаются «Не беспокоить», но быстро уходят, и ответить можно только в заметке.')}</span>
+              </span>
+              <div class="segmented" role="radiogroup" aria-label={t('Показывать')}>
+                {#each [[false, t('Своё окно')], [true, t('Системные')]] as [id, title] (id)}
+                  {@const on = (s.remind_system ?? remindSystem) === id}
+                  <button role="radio" aria-checked={on} class:on onclick={() => save({ remind_system: id as boolean })}>{title}</button>
+                {/each}
+              </div>
+            </div>
+            <Toggle label={t('Звук напоминания')} checked={s.sound_on_remind} onchange={(v) => save({ sound_on_remind: v })} />
+          {/if}
+          <label class="remind">
+            <span class="text">
+              <span>{t('Время для дат без времени')}</span>
+              <span class="hint">{t('«Завтра» сработает в этот час.')}</span>
+            </span>
+            <input class="time" value={s.remind_time} onchange={setRemindTime} inputmode="numeric" maxlength="5" />
+          </label>
         </div>
 
         <h2>{t('Хранить историю')}</h2>
@@ -1655,6 +1699,28 @@
     margin-top: var(--space-3);
   }
   .buttons,
+  .remind {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-4);
+    padding: 11px 0;
+  }
+  .remind .text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .remind .segmented {
+    flex: none;
+  }
+  .remind input.time {
+    flex: none;
+    width: 72px;
+    text-align: center;
+    font-family: var(--font-mono);
+  }
   .access {
     display: flex;
     gap: var(--space-3);

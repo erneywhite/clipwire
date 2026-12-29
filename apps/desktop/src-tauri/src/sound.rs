@@ -1,5 +1,6 @@
 //! Звуки: щелчок копирования (в историю попало новое или скопировали ещё
-//! раз) и щелчок вставки из окна Clipwire (вторая нота ниже).
+//! раз), щелчок вставки из окна Clipwire (вторая нота ниже) и две ноты
+//! напоминания (`remind.wav`).
 //!
 //! Файлы `sounds/copy.wav` и `sounds/paste.wav` вшиты в программу. На Windows играет `PlaySoundW`
 //! из памяти без ожидания, на macOS — `NSSound` из тех же байтов, на Linux —
@@ -12,6 +13,7 @@
 pub enum Sound {
     Copy,
     Paste,
+    Remind,
 }
 
 impl Sound {
@@ -23,6 +25,7 @@ impl Sound {
         match self {
             Sound::Copy => include_bytes!("../sounds/copy.wav"),
             Sound::Paste => include_bytes!("../sounds/paste.wav"),
+            Sound::Remind => include_bytes!("../sounds/remind.wav"),
         }
     }
 }
@@ -92,7 +95,7 @@ pub fn play(sound: Sound) {
     // под мьютексом.
     unsafe impl Send for Player {}
 
-    static SOUNDS: Mutex<[Option<Player>; 2]> = Mutex::new([None, None]);
+    static SOUNDS: Mutex<[Option<Player>; 3]> = Mutex::new([None, None, None]);
 
     let mut slots = SOUNDS.lock().unwrap_or_else(|e| e.into_inner());
     for Player(s) in slots.iter().flatten() {
@@ -121,7 +124,8 @@ pub fn play(sound: Sound) {
     use std::sync::{Mutex, OnceLock};
 
     static DIR: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
-    static FILES: [OnceLock<Option<std::path::PathBuf>>; 2] = [OnceLock::new(), OnceLock::new()];
+    static FILES: [OnceLock<Option<std::path::PathBuf>>; 3] =
+        [OnceLock::new(), OnceLock::new(), OnceLock::new()];
     static PLAYING: Mutex<Option<Child>> = Mutex::new(None);
     /// Первый проигрыватель, который нашёлся; `None` — никакого нет.
     static PLAYER: OnceLock<Option<(&str, &[&str])>> = OnceLock::new();
@@ -150,6 +154,7 @@ pub fn play(sound: Sound) {
             let name = match sound {
                 Sound::Copy => "clipwire-copy.wav",
                 Sound::Paste => "clipwire-paste.wav",
+                Sound::Remind => "clipwire-remind.wav",
             };
             let path = dir.join(name);
             std::fs::write(&path, sound.wav())

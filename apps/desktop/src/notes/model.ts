@@ -14,10 +14,11 @@ import {
   type Transaction,
 } from 'prosemirror-state'
 import { Decoration, DecorationSet } from 'prosemirror-view'
+import { findDue, without, type Due, type Found } from './due.ts'
 import { KIND, newId, newLine, type Line } from './lines.ts'
 import { inline, parse, serialize } from './md.ts'
 
-const attrs = { id: { default: '' }, ext: { default: '' }, conflict: { default: null }, done: { default: false } }
+const attrs = { id: { default: '' }, ext: { default: '' }, conflict: { default: null }, done: { default: false }, due: { default: null }, snooze: { default: null } }
 
 export const schema = new Schema({
   nodes: {
@@ -49,7 +50,7 @@ const { line, task, clip } = schema.nodes
 
 function toNode(l: Line): Node {
   const text = l.text ? schema.text(l.text) : null
-  const a = { id: l.id, ext: l.ext, conflict: l.conflict, done: l.done }
+  const a = { id: l.id, ext: l.ext, conflict: l.conflict, done: l.done, due: l.due, snooze: l.snooze }
   if (l.kind === KIND.task) return task.create(a, text)
   if (l.kind === KIND.clip) return clip.create({ ...a, app: l.app }, text)
   return line.create({ ...a, kind: l.kind }, text)
@@ -60,9 +61,9 @@ export function toDoc(lines: Line[]): Node {
 }
 
 function toLine(n: Node): Line {
-  const { id, ext, conflict, done } = n.attrs
+  const { id, ext, conflict, done, due, snooze } = n.attrs
   const kind = n.type === task ? KIND.task : n.type === clip ? KIND.clip : n.attrs.kind
-  return { id, kind, text: n.textContent, done, ext, app: n.attrs.app ?? null, conflict }
+  return { id, kind, text: n.textContent, done, ext, app: n.attrs.app ?? null, conflict, due, snooze }
 }
 
 export function toLines(doc: Node): Line[] {
@@ -88,7 +89,7 @@ const ids = new Plugin({
         return
       }
       const kind = n.type === line ? { kind: KIND.text } : {}
-      tr.setNodeMarkup(pos, null, { ...n.attrs, ...kind, id: newId(), ext: '', conflict: null })
+      tr.setNodeMarkup(pos, null, { ...n.attrs, ...kind, id: newId(), ext: '', conflict: null, due: null, snooze: null })
     })
     if (!trs.some((t) => t.getMeta('remote'))) {
       const breaks: [number, Node][] = []
@@ -110,16 +111,63 @@ const ids = new Plugin({
 /** Разметка в строках. Строка с курсором показывается исходным текстом. */
 export const markup = new PluginKey<boolean>('markup')
 
+/** Строка (её id), под которой открыт выбор срока. */
+export const picking = new PluginKey<string | null>('picking')
+
+const pickPlugin = new Plugin<string | null>({
+  key: picking,
+  state: { init: () => null, apply: (tr, v) => (tr.getMeta(picking) !== undefined ? tr.getMeta(picking) : v) },
+})
+
+/** Срок, написанный словами в строке с курсором, у которой срока ещё нет. */
+export function suggestion(state: EditorState): (Found & { pos: number }) | null {
+  const { $from, empty } = state.selection
+  if (!empty || !$from.depth) return null
+  const n = $from.parent
+  if (n.type === clip || n.attrs.due || n.attrs.done || (n.type === line && n.attrs.kind !== KIND.text)) return null
+  const found = findDue(n.textContent)
+  return found && { ...found, pos: $from.before() }
+}
+
+/** Поставить строке срок (она становится пунктом) или убрать его. */
+export function setDue(state: EditorState, pos: number, due: Due | null, cut: Found['cut'] = []): Transaction {
+  const tr = state.tr
+  const n = state.doc.nodeAt(pos)!
+  const rest = without(n.textContent, cut)
+  // Кроме срока в строке ничего нет: пустой пункт никому не нужен.
+  if (cut.length && rest) {
+    tr.insertText(rest, pos + 1, pos + 1 + n.content.size)
+    tr.setSelection(TextSelection.create(tr.doc, pos + 1 + rest.length))
+  }
+  const { id, ext, conflict, done } = n.attrs
+  return tr.setNodeMarkup(pos, due ? task : null, { ...(due ? {} : n.attrs), id, ext, conflict, done, due, snooze: null })
+}
+
+const acceptDue: Command = (state, dispatch) => {
+  const s = suggestion(state)
+  if (!s) return false
+  dispatch?.(setDue(state, s.pos, s.due, s.cut).scrollIntoView())
+  return true
+}
+
 export interface Labels {
   link: string
+  /** Подпись подсказки срока. */
+  due: (due: Due) => string
+  /** Сюда редактор рисует выбор срока. */
+  pick: HTMLElement
   conflict: (device: string) => string
   clear: string
 }
+
+export { acceptDue }
 
 function decorate(state: EditorState, labels: Labels): DecorationSet {
   const focused = markup.getState(state)
   const { from, to } = state.selection
   const out: Decoration[] = []
+  const pick = picking.getState(state)
+  const hint = focused && !pick ? suggestion(state) : null
   state.doc.forEach((n, pos) => {
     const end = pos + n.nodeSize
     if (n.attrs.conflict !== null) {
@@ -134,6 +182,24 @@ function decorate(state: EditorState, labels: Labels): DecorationSet {
         return b
       }
       out.push(Decoration.widget(end, note, { side: -1, key: `clash-${n.attrs.id}-${pos}` }))
+    }
+    if (pick === n.attrs.id) {
+      out.push(Decoration.widget(end, () => labels.pick, { side: -1, key: 'pick', stopEvent: () => true, ignoreSelection: true }))
+    }
+    if (hint?.pos === pos) {
+      for (const [a, b] of hint.cut) out.push(Decoration.inline(pos + 1 + a, pos + 1 + b, { class: 'due-word' }))
+      const text = labels.due(hint.due)
+      const chip = () => {
+        const b = document.createElement('button')
+        b.className = 'due-hint'
+        b.type = 'button'
+        b.contentEditable = 'false'
+        const key = document.createElement('kbd')
+        key.textContent = 'Tab'
+        b.append(text, key)
+        return b
+      }
+      out.push(Decoration.widget(end, chip, { side: -1, key: `due-${pos}-${text}` }))
     }
     if (n.type === clip) return
     const active = focused && from < end && to > pos
@@ -413,6 +479,7 @@ export function createState(lines: Line[], labels: Labels): EditorState {
         'Mod-y': redo,
         'Shift-Mod-z': redo,
         'Mod-b': bold,
+        Tab: acceptDue,
         Enter: enter,
         'Shift-Enter': enter,
         'Mod-Enter': exitCode,
@@ -436,6 +503,7 @@ export function createState(lines: Line[], labels: Labels): EditorState {
       }),
       keymap(baseKeymap),
       ids,
+      pickPlugin,
       markupPlugin(labels),
     ],
   })

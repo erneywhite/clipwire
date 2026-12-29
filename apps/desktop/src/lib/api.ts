@@ -1,5 +1,6 @@
 // Типизированные обёртки над командами Rust.
 import { invoke } from '@tauri-apps/api/core'
+import type { Due } from '../notes/due'
 import type { Line } from '../notes/lines'
 import type { Note } from '../notes/sync'
 
@@ -48,7 +49,31 @@ export interface Settings {
   use_gitignore: boolean
   /** Доступ ИИ-инструментов к истории через MCP. */
   ai: AiSettings
+  /** Напоминать о пунктах заметок на этом устройстве. */
+  remind_here: boolean
+  /** Напоминания системными уведомлениями; null — человек не выбирал. */
+  remind_system: boolean | null
+  /** Во сколько напоминать о пункте без времени: `09:00`. */
+  remind_time: string
+  sound_on_remind: boolean
 }
+
+/** Сработавшее напоминание. */
+export interface Reminder extends Due {
+  /** Вместе с note и line — ключ напоминания. */
+  fire_ms: number
+  note: string
+  line: string
+  text: string
+  /** Первая строка заметки; пусто, если это сам пункт. */
+  title: string
+  /** Следующий раз, если срок повторяется. */
+  next: string | null
+  /** Сработало, пока программа не работала. */
+  missed: boolean
+}
+
+export type ReminderAnswer = 'done' | 'ten_minutes' | 'hour' | 'tomorrow' | 'hide'
 
 /** Доступ ИИ-клиента: отказано, только чтение, чтение и запись. */
 export type AiAccess = 'denied' | 'read' | 'read_write'
@@ -639,6 +664,8 @@ export interface NoteRow {
   /** Кто правил последним; пусто — это устройство. */
   device: string
   at_ms: number
+  /** Ближайший срок несделанного пункта. */
+  due: Due | null
 }
 
 export const api = {  settings: () => invoke<Settings>('get_settings'),
@@ -678,6 +705,13 @@ export const api = {  settings: () => invoke<Settings>('get_settings'),
   noteGet: (id: string) => invoke<Note | null>('note_get', { id }),
   /** `seen` — строки, с которых начата правка; null в ответе — заметку удалили. */
   noteSave: (id: string | null, seen: Line[], lines: Line[]) => invoke<Note | null>('note_save', { id, seen, lines }),
+  reminders: () => invoke<Reminder[]>('reminders_list'),
+  /** Высота содержимого окна напоминания: Rust ставит окно в угол и показывает. */
+  remindersFit: (height: number) => invoke<void>('reminders_fit', { height }),
+  remindersAnswer: (keys: Pick<Reminder, 'fire_ms' | 'note' | 'line'>[], answer: ReminderAnswer) =>
+    invoke<void>('reminders_answer', { keys, answer }),
+  /** Напоминания по умолчанию системные (Wayland, где место окна не выбрать). */
+  remindersSystemDefault: () => invoke<boolean>('reminders_system_default'),
   noteDelete: (id: string) => invoke<void>('note_delete', { id }),
   /** Запись истории в заметку (null — в новую); false — запись «только здесь», нужно согласие. */
   noteAddEntry: (note: string | null, entryId: string, confirmed: boolean) =>

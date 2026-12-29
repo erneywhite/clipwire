@@ -2,7 +2,7 @@
   // Редактор одной заметки: в окне вставки справа от списка и в откреплённом
   // окне. Компонент живёт, пока открыта одна заметка: для другой его создают
   // заново ({#key}), а этот при закрытии дописывает правку.
-  import { onMount } from 'svelte'
+  import { mount, onMount, unmount } from 'svelte'
   import { EditorView, type NodeView } from 'prosemirror-view'
   import type { Node } from 'prosemirror-model'
   import type { Transaction } from 'prosemirror-state'
@@ -10,9 +10,24 @@
   import { api } from '../lib/api'
   import { t } from '../lib/i18n'
   import { deviceName, isMac } from '../lib/platform'
+  import DuePicker from './DuePicker.svelte'
+  import { dueLong, dueShort, isLate, repeatLabel, type Due } from './due'
   import { NOTE_ROOM, noteSize, type Line } from './lines'
   import { inline } from './md'
-  import { addClip, copyText, createState, lineBelow, pasteText, replaceDoc, toggleTask, toLines, typeBox } from './model'
+  import {
+    acceptDue,
+    addClip,
+    copyText,
+    createState,
+    lineBelow,
+    pasteText,
+    picking,
+    replaceDoc,
+    setDue,
+    toggleTask,
+    toLines,
+    typeBox,
+  } from './model'
   import { NoteSync, type Note, type SaveState } from './sync'
 
   let {
@@ -78,6 +93,59 @@
     view?.focus()
   }
 
+  // Выбор срока рисуется под строкой заметки, внутри редактора: место даёт
+  // декорация, а содержимое — обычный компонент.
+  const pickHost = document.createElement('div')
+  pickHost.contentEditable = 'false'
+  let picker: Record<string, unknown> | undefined
+
+  /** Место строки, под которой открыт выбор. */
+  function pickPos(): number | null {
+    const id = view && picking.getState(view.state)
+    let at: number | null = null
+    if (id) view!.state.doc.forEach((n, pos) => void (n.attrs.id === id && (at = pos)))
+    return at
+  }
+
+  function closePicker(refocus = true) {
+    if (!picker || !view) return
+    void unmount(picker)
+    picker = undefined
+    view.dispatch(view.state.tr.setMeta(picking, null))
+    if (refocus) view.focus()
+  }
+
+  function openPicker(pos: number) {
+    const v = view
+    const n = v?.state.doc.nodeAt(pos)
+    if (!v || !n) return
+    const again = picking.getState(v.state) === n.attrs.id
+    closePicker(false)
+    if (again) return v.focus()
+    error = ''
+    v.dispatch(v.state.tr.setMeta(picking, n.attrs.id))
+    const put = (due: Due | null) => {
+      const at = pickPos()
+      if (at !== null) v.dispatch(setDue(v.state, at, due))
+      closePicker()
+    }
+    picker = mount(DuePicker, {
+      target: pickHost,
+      props: { due: n.attrs.due, onset: put, onclear: () => put(null), onclose: () => closePicker() },
+    })
+    pickHost.scrollIntoView({ block: 'nearest' })
+  }
+
+  function remind() {
+    if (!view) return
+    const at = view.state.selection.$to
+    if (!at.depth || at.parent.type.name === 'clip') {
+      error = t('Напоминание ставится на строку текста')
+      return
+    }
+    openPicker(at.before())
+  }
+
   export function refresh() {
     void sync?.refresh()
   }
@@ -95,19 +163,39 @@
     e.addEventListener('click', act)
   }
 
+  const ticks = new Set<() => void>()
+
   function taskView(node: Node, v: EditorView, getPos: () => number | undefined): NodeView {
     const dom = el('div', 'task')
     const box = el('input', 'box')
     box.type = 'checkbox'
     box.contentEditable = 'false'
     const contentDOM = el('div', 'task-text')
-    dom.append(box, contentDOM)
+    const due = el('button', 'due')
+    due.type = 'button'
+    due.contentEditable = 'false'
+    dom.append(box, contentDOM, due)
     const show = (n: Node) => {
+      const d: Due | null = n.attrs.due
+      due.hidden = !d
+      if (d) {
+        due.textContent = dueShort(d)
+        due.classList.toggle('late', !n.attrs.done && isLate(d))
+        due.title = dueLong(d)
+        due.classList.toggle('rep', !!repeatLabel(d))
+      }
       box.checked = n.attrs.done
       box.setAttribute('aria-label', n.textContent || t('Пункт'))
       dom.classList.toggle('done', n.attrs.done)
     }
     show(node)
+    // «сегодня» и опоздание меняются и без правок.
+    const tick = () => show(node)
+    ticks.add(tick)
+    button(due, () => {
+      const pos = getPos()
+      if (pos !== undefined) openPicker(pos)
+    })
     button(box, () => {
       const pos = getPos()
       const n = pos === undefined ? null : v.state.doc.nodeAt(pos)
@@ -116,8 +204,9 @@
     return {
       dom,
       contentDOM,
-      update: (n) => n.type === node.type && (show(n), true),
-      stopEvent: (e) => e.target === box,
+      update: (n) => n.type === node.type && (show((node = n)), true),
+      stopEvent: (e) => e.target === box || e.target === due,
+      destroy: () => void ticks.delete(tick),
       ignoreMutation: (m) => m.type !== 'selection' && !contentDOM.contains(m.target),
     }
   }
@@ -172,6 +261,8 @@
       link: isMac ? t('⌘ и щелчок — открыть ссылку') : t('Ctrl и щелчок — открыть ссылку'),
       conflict: (device: string) => t('другой вариант с «{device}»', { device: deviceName(device) }),
       clear: t('Убрать пометку'),
+      due: (d: Due) => dueLong(d),
+      pick: pickHost,
     }
     const v: EditorView = new EditorView(host, {
       state: createState(note?.lines ?? [], labels),
@@ -187,6 +278,8 @@
         v.updateState(v.state.apply(tr))
         if (!tr.docChanged) return
         changed(v)
+        // Строку удалили, пока выбирали ей срок.
+        if (picker && pickPos() === null) closePicker(false)
         if (!tr.getMeta('remote')) sync?.edited()
       },
       handleTextInput(_v, _from, _to, text) {
@@ -213,6 +306,11 @@
         // Щелчок по пустому месту под последним блоком.
         mousedown(_v, e) {
           const last = v.dom.lastElementChild
+          // Щелчок по подсказке не должен уводить курсор: она пропала бы.
+          if ((e.target as HTMLElement).closest('.due-hint')) {
+            e.preventDefault()
+            return true
+          }
           if (e.button !== 0 || e.target !== v.dom || !last || e.clientY <= last.getBoundingClientRect().bottom) return false
           if (!lineBelow(v.state, v.dispatch)) return false
           e.preventDefault()
@@ -220,6 +318,7 @@
           return true
         },
         click(_v, e) {
+          if ((e.target as HTMLElement).closest('.due-hint')) return acceptDue(v.state, v.dispatch)
           const b = (e.target as HTMLElement).closest<HTMLElement>('.clash')
           if (!b) return false
           v.dispatch(v.state.tr.setNodeAttribute(Number(b.dataset.pos), 'conflict', null))
@@ -227,6 +326,10 @@
         },
       },
       handleKeyDown(_v, e) {
+        if (e.key === 'Escape' && picker) {
+          closePicker()
+          return true
+        }
         if (e.key !== 'Escape' || !onescape || e.isComposing) return false
         onescape()
         return true
@@ -249,7 +352,10 @@
     sync = s
     changed(v)
     if (autofocus) v.focus()
+    const clock = setInterval(() => ticks.forEach((f) => f()), 30_000)
     return () => {
+      clearInterval(clock)
+      if (picker) void unmount(picker)
       void s.close()
       v.destroy()
     }
@@ -299,6 +405,7 @@
 {#if !compact}
   <div class="acts">
     <button onclick={toTask}>{t('Пункт')}</button>
+    <button onclick={remind}>{t('Напомнить')}</button>
     <button onclick={fromClipboard}>{t('Из буфера')}</button>
     <button class="icon push" disabled={save === 'new'} title={t('Открепить заметку')} aria-label={t('Открепить заметку')} onclick={ondetach}>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 5h6v6M19 5l-8 8M10 6H5v13h13v-5" /></svg>
@@ -356,7 +463,7 @@
   }
   .doc :global(.task) {
     display: grid;
-    grid-template-columns: 16px minmax(0, 1fr);
+    grid-template-columns: 16px minmax(0, 1fr) auto;
     gap: 10px;
     align-items: start;
     padding: 4px 0;
@@ -383,6 +490,67 @@
     border: solid var(--c-on-accent);
     border-width: 0 0 2px 2px;
     transform: translateY(-1px) rotate(-45deg);
+  }
+  .doc :global(.due) {
+    max-width: 180px;
+    margin: 1px -4px 0 0;
+    padding: 0 4px;
+    border: 0;
+    border-radius: 4px;
+    background: none;
+    font: 400 var(--text-xs) / 16px var(--font-mono);
+    color: color-mix(in oklch, var(--c-accent) 75%, var(--c-text));
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .doc :global(.due:hover) {
+    background: var(--c-hover);
+  }
+  .doc :global(.due.late) {
+    color: var(--c-danger);
+  }
+  .doc :global(.due.rep::before) {
+    content: '↻ ';
+  }
+  .doc :global(.task.done .due) {
+    color: var(--c-muted);
+  }
+  .doc :global(.due-word) {
+    text-decoration: underline;
+    text-decoration-color: var(--c-accent);
+    text-underline-offset: 3px;
+    text-decoration-thickness: 1px;
+  }
+  .doc :global(.due-hint) {
+    display: flex;
+    gap: var(--space-2);
+    align-items: baseline;
+    width: max-content;
+    max-width: 100%;
+    margin: 2px 0 4px;
+    padding: 4px 8px;
+    border: 1px solid var(--c-border);
+    border-radius: var(--radius-s);
+    background: var(--c-bg);
+    color: var(--c-text);
+    font: 400 var(--text-s) / 1.4 var(--font-ui);
+    text-align: left;
+    cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .doc :global(.task + .due-hint) {
+    margin-left: 26px;
+    max-width: calc(100% - 26px);
+  }
+  .doc :global(.due-hint:hover) {
+    background: var(--c-hover);
+  }
+  .doc :global(.due-hint kbd) {
+    font: 400 var(--text-xs) / 1.4 var(--font-mono);
+    color: var(--c-muted);
   }
   .doc :global(.task.done .task-text) {
     color: var(--c-muted);

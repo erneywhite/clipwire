@@ -13,6 +13,7 @@ mod mcp;
 pub mod mcp_bridge;
 mod notes;
 mod popup;
+mod reminders;
 mod settings_window;
 mod sound;
 mod storage;
@@ -490,7 +491,13 @@ pub async fn stop_service(app: &AppHandle) {
 /// и оно всплывало пустым прямоугольником. Окну вставки защита выставляется
 /// в момент показа (`popup::show`).
 pub fn apply_capture_protection(app: &AppHandle, on: bool) {
-    for label in ["settings", "popup", "editor", mcp::CONSENT_WINDOW] {
+    for label in [
+        "settings",
+        "popup",
+        "editor",
+        mcp::CONSENT_WINDOW,
+        reminders::WINDOW,
+    ] {
         if let Some(w) = app.get_webview_window(label)
             && (label == "settings" || w.is_visible().unwrap_or(false))
         {
@@ -854,6 +861,10 @@ pub fn run() {
             mcp::ai_log_clear,
             mcp::ai_client_access,
             mcp::ai_client_remove,
+            reminders::reminders_list,
+            reminders::reminders_system_default,
+            reminders::reminders_fit,
+            reminders::reminders_answer,
         ])
         .setup(|app| {
             #[cfg(target_os = "linux")]
@@ -913,6 +924,7 @@ pub fn run() {
             let background = std::env::args().any(|a| a == "--background");
             let popup = std::env::args().any(|a| a == "--popup");
             notes::restore_windows(app.handle());
+            reminders::spawn(app.handle());
             if popup {
                 popup::show(app.handle());
             } else if std::env::args().any(|a| a == "--note") {

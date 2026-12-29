@@ -417,6 +417,18 @@ const en: Record<string, string> = {
 
   'Убрать': 'Remove',
   'Не назначено': 'Not set',
+  'Напоминания': 'Reminders',
+  'Напоминать на этом устройстве': 'Remind on this device',
+  'О пунктах заметок, у которых есть дата. Остальные устройства группы напоминают сами.':
+    'About note tasks that have a date. The other devices of the group remind on their own.',
+  'Показывать': 'Show as',
+  'Своё окно висит в углу до ответа. Системные уведомления слушаются «Не беспокоить», но быстро уходят, и ответить можно только в заметке.':
+    'The Clipwire window stays in the corner until you answer. System notifications respect Do Not Disturb but go away quickly, and you can only answer in the note.',
+  'Своё окно': 'Clipwire window',
+  'Системные': 'System',
+  'Звук напоминания': 'Reminder sound',
+  'Время для дат без времени': 'Time for dates without a time',
+  '«Завтра» сработает в этот час.': '“Tomorrow” goes off at this time.',
   '«Универсальный доступ» выдан, вставка работает.': 'Accessibility access is granted, pasting works.',
   'Вставка пока не работает: у Clipwire нет «Универсального доступа». Нажмите «Открыть настройки» и включите Clipwire в списке.':
     'Pasting does not work yet: Clipwire has no Accessibility access. Press “Open Settings” and turn Clipwire on in the list.',

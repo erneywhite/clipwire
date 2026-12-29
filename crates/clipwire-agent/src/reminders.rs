@@ -36,6 +36,35 @@ pub fn day_time(s: &str) -> NaiveTime {
         .unwrap_or_else(|_| NaiveTime::from_hms_opt(9, 0, 0).expect("верное время"))
 }
 
+/// Который час по местным часам.
+pub fn now() -> NaiveDateTime {
+    Local::now().naive_local()
+}
+
+/// Завтра в этот час, мс Unix.
+pub fn tomorrow_ms(now: NaiveDateTime, day: NaiveTime) -> Option<i64> {
+    local_ms(now.date().succ_opt()?.and_time(day))
+}
+
+const TEXT: &str = "%Y-%m-%dT%H:%M";
+
+/// Срок для интерфейса: `2026-12-30T19:00`.
+pub fn due_text(due: &Due) -> Option<String> {
+    let at = DateTime::from_timestamp(due.minutes.checked_mul(60)?, 0)?;
+    Some(at.naive_utc().format(TEXT).to_string())
+}
+
+/// Срок из интерфейса.
+pub fn parse_due(at: &str, time: bool, repeat: u16) -> Option<Due> {
+    let at = NaiveDateTime::parse_from_str(at, TEXT).ok()?;
+    Some(Due {
+        minutes: at.and_utc().timestamp() / 60,
+        time,
+        repeat,
+        day: at.day() as u8,
+    })
+}
+
 /// Местное время срабатывания. `None` — дата за пределами календаря.
 fn moment(due: &Due, day: NaiveTime) -> Option<NaiveDateTime> {
     let at = DateTime::from_timestamp(due.minutes.checked_mul(60)?, 0)?.naive_utc();
@@ -85,13 +114,15 @@ pub fn collect(notes: &[View], day: NaiveTime) -> Vec<Key> {
     out
 }
 
+type Step = fn(NaiveDateTime, u64) -> Option<NaiveDateTime>;
+
 /// Следующий раз повторяющегося срока: первый после и нынешнего, и `now`.
 /// `None` — срок не повторяется.
 pub fn next(due: &Due, now: NaiveDateTime, day: NaiveTime) -> Option<Due> {
     let cur = moment(due, day)?;
     let after = cur.max(now);
     // Сколько шагов точно прошло; дальше по одному, их не больше двух.
-    let (skip, step): (u64, fn(NaiveDateTime, u64) -> Option<NaiveDateTime>) = match due.repeat {
+    let (skip, step): (u64, Step) = match due.repeat {
         repeat::DAY => ((after - cur).num_days() as u64, |t, n| {
             t.checked_add_days(Days::new(n))
         }),
@@ -312,6 +343,18 @@ mod tests {
         assert_eq!(next_at(d, "2026-12-29 10:00"), "2026-12-30 09:00");
         assert_eq!(day_time("7:30").to_string(), "07:30:00");
         assert_eq!(day_time("ерунда"), nine());
+    }
+
+    #[test]
+    fn text_roundtrip() {
+        let d = parse_due("2026-12-30T19:00", true, repeat::WEEK).unwrap();
+        assert_eq!(d, due("2026-12-30 19:00", repeat::WEEK));
+        assert_eq!(due_text(&d).unwrap(), "2026-12-30T19:00");
+        assert_eq!(parse_due("завтра", true, 0), None);
+        assert_eq!(
+            tomorrow_ms(at("2026-12-31 23:50"), nine()),
+            local_ms(at("2027-01-01 09:00"))
+        );
     }
 
     #[test]

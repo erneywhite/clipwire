@@ -5,7 +5,7 @@ import { strict as assert } from 'node:assert'
 import { AllSelection, TextSelection, type Command, type EditorState } from 'prosemirror-state'
 import { KIND, newLine, NOTE_ROOM, noteSize, sameLines, type Line } from './lines.ts'
 import { inline, parse, plain, serialize } from './md.ts'
-import { addClip, copyText, createState, pasteText, replaceDoc, toLines, toggleTask, typeBox } from './model.ts'
+import { addClip, copyText, createState, pasteText, replaceDoc, setDue, suggestion, toLines, toggleTask, typeBox } from './model.ts'
 import { NoteSync, type Note, type NoteView } from './sync.ts'
 
 const ln = (id: string, text: string, kind: number = KIND.text, done = false): Line => ({
@@ -32,7 +32,7 @@ assert.deepEqual(brief(parse(serialize(fenced))), brief(fenced), 'блок с ``
 assert.deepEqual(brief(parse('```\nне закрыт')), ['-```', '-не закрыт'])
 
 // ── Редактор ──
-const labels = { link: '', conflict: () => '', clear: '' }
+const labels = { link: '', conflict: () => '', clear: '', due: () => '', pick: null as never }
 const open = (...l: Line[]) => createState(l, labels)
 const at = (s: EditorState, row: number, off: number) => {
   let pos = 1 + off
@@ -277,6 +277,39 @@ assert.deepEqual([calls.at(-1), s2.unsaved], [['d', ['-было'], ['-стало
 const third = new Fake()
 new NoteSync(api, third, { id: 'd', lines: [], synced: true })
 assert.deepEqual(brief(third.lines), brief(new Fake().lines), 'черновик используется один раз')
+
+// ── Сроки ──
+const tab = (l: Line, off = l.text.length) => key(at(open(l), 0, off), 'Tab')
+s = tab(ln('a', 'Созвон завтра в 18 с Лёхой'))
+assert.deepEqual(brief(s), ['.Созвон с Лёхой'], 'Tab ставит срок, строка становится пунктом')
+assert.equal(idsOf(s)[0], 'a')
+const set = toLines(s.doc)[0].due!
+assert.deepEqual([set.at.slice(10), set.time, set.repeat], ['T18:00', true, 0])
+assert.equal(suggestion(s), null, 'второй срок не предлагается')
+assert.deepEqual(brief(tab(ln('a', 'завтра в 18'))), ['.завтра в 18'], 'текст из одного срока не пропадает')
+assert.deepEqual(brief(tab(ln('a', 'просто текст'))), ['-просто текст'])
+assert.equal(suggestion(at(open(ln('a', 'завтра в 18', KIND.clip)), 0, 3)), null, 'в блоке срок не ищется')
+assert.equal(suggestion(at(open(ln('a', 'завтра в 18', KIND.task, true)), 0, 3)), null, 'сделанному срок не нужен')
+
+// Срок остаётся у своей строки и не копируется в новую.
+const dated = { ...ln('a', 'раздва', KIND.task), due: { at: '2030-01-05T10:00', time: true, repeat: 2 }, snooze: 5 }
+s = key(at(open(dated), 0, 3), 'Enter')
+assert.deepEqual(toLines(s.doc).map((l) => [l.text, l.due?.at, l.snooze]), [['раз', dated.due.at, 5], ['два', undefined, null]])
+assert.ok(sameLines(toLines(open(dated).doc), [dated]), 'срок проходит через редактор')
+assert.ok(!sameLines([dated], [{ ...dated, due: { ...dated.due, repeat: 1 } }]))
+// Новый срок отменяет «отложить»; обычная строка срока не держит.
+s = open(dated)
+s = s.apply(setDue(s, 0, { ...dated.due, at: '2030-02-01T10:00' }))
+assert.deepEqual([toLines(s.doc)[0].due!.at, toLines(s.doc)[0].snooze], ['2030-02-01T10:00', null])
+s = run(at(open(dated), 0, 0), toggleTask)
+assert.equal(toLines(s.doc)[0].due, null)
+s = open(dated)
+s = s.apply(setDue(s, 0, null))
+assert.deepEqual([brief(s), toLines(s.doc)[0].due], [['.раздва'], null], 'без срока остаётся пунктом')
+// Срок поменялся на другом устройстве.
+const moved = { ...dated, due: { ...dated.due, at: '2030-01-12T10:00' }, snooze: null }
+s = open(dated)
+assert.ok(sameLines(toLines(s.apply(replaceDoc(s, [moved])!).doc), [moved]))
 
 // Размер — по байтам UTF-8, с метками; длинная строка не размечается.
 assert.equal(noteSize([{ ...ln('a', 'яя'), ext: 'AAAA' }]), 4 + 3 + 24)

@@ -12,8 +12,9 @@ use std::sync::Mutex;
 use clipwire_agent::history::is_local_only;
 use clipwire_agent::i18n::{tr, trf};
 use clipwire_agent::notes::View;
+use clipwire_agent::reminders;
 use clipwire_core::item::SourceApp;
-use clipwire_core::note::{Line, LineId, MAX_NOTE_BYTES, NoteError, kind, line_ext};
+use clipwire_core::note::{Due, Line, LineId, MAX_NOTE_BYTES, NoteError, kind, line_ext};
 use clipwire_core::{Content, DeviceId, Ext, ExtList, NoteId};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Window};
@@ -52,6 +53,33 @@ pub struct LineDto {
     /// устройствах: имя устройства. Вернулось пустым — пометку сняли.
     #[serde(default)]
     conflict: Option<String>,
+    /// Срок пункта. Вернулся пустым — срок убрали.
+    #[serde(default)]
+    due: Option<DueDto>,
+    /// До какого момента отложено напоминание, мс Unix.
+    #[serde(default)]
+    snooze: Option<i64>,
+}
+
+/// Срок пункта в интерфейсе.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DueDto {
+    /// Местное время: `2026-12-30T19:00`.
+    at: String,
+    /// Время задано, а не только день.
+    time: bool,
+    /// См. `note::repeat`.
+    repeat: u16,
+}
+
+impl DueDto {
+    fn of(d: &Due) -> Option<Self> {
+        Some(Self {
+            at: reminders::due_text(d)?,
+            time: d.time,
+            repeat: d.repeat,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -74,6 +102,8 @@ pub struct NoteRowDto {
     /// Кто правил последним; пусто — это устройство.
     device: String,
     at_ms: i64,
+    /// Ближайший срок несделанного пункта.
+    due: Option<DueDto>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -91,11 +121,11 @@ pub struct ClipDto {
     local_only: bool,
 }
 
-fn hex(b: &[u8]) -> String {
+pub(crate) fn hex(b: &[u8]) -> String {
     data_encoding::HEXLOWER.encode(b)
 }
 
-fn unhex<const N: usize>(s: &str) -> CmdResult<[u8; N]> {
+pub(crate) fn unhex<const N: usize>(s: &str) -> CmdResult<[u8; N]> {
     data_encoding::HEXLOWER
         .decode(s.as_bytes())
         .ok()
@@ -103,7 +133,7 @@ fn unhex<const N: usize>(s: &str) -> CmdResult<[u8; N]> {
         .ok_or_else(|| tr("Неверный id элемента").to_string())
 }
 
-fn note_id(s: &str) -> CmdResult<NoteId> {
+pub(crate) fn note_id(s: &str) -> CmdResult<NoteId> {
     unhex(s).map(NoteId)
 }
 
@@ -143,6 +173,8 @@ fn line_dto(l: &Line, names: &HashMap<DeviceId, String>) -> LineDto {
             name: a.name,
         }),
         conflict: by.map(|d| device_label(names, &d)),
+        due: l.ext_get::<Due>(line_ext::DUE).and_then(|d| DueDto::of(&d)),
+        snooze: l.ext_get(line_ext::SNOOZE),
     }
 }
 
@@ -159,13 +191,32 @@ fn line_from(d: LineDto) -> CmdResult<Line> {
     if d.conflict.is_none() {
         ext.retain(|e| e.tag != line_ext::CONFLICT);
     }
-    Ok(Line {
+    let mut l = Line {
         id: LineId(unhex(&d.id)?),
         kind: d.kind,
         text: d.text,
         done: d.done,
         ext,
-    })
+    };
+    // Нетронутые метки не переписывать: строка должна совпасть с сохранённой.
+    let had: Option<Due> = l.ext_get(line_ext::DUE);
+    match d.due {
+        None => l.ext.retain(|e| e.tag != line_ext::DUE),
+        Some(new) if had.and_then(|h| DueDto::of(&h)).as_ref() != Some(&new) => {
+            let due = reminders::parse_due(&new.at, new.time, new.repeat)
+                .ok_or_else(|| tr("Строка заметки пришла повреждённой").to_string())?;
+            l.ext_set(line_ext::DUE, &due);
+        }
+        Some(_) => {}
+    }
+    match d.snooze {
+        None => l.ext.retain(|e| e.tag != line_ext::SNOOZE),
+        Some(ms) if l.ext_get(line_ext::SNOOZE) != Some(ms) => {
+            l.ext_set(line_ext::SNOOZE, &ms);
+        }
+        Some(_) => {}
+    }
+    Ok(l)
 }
 
 fn note_dto(v: &View, names: &HashMap<DeviceId, String>) -> NoteDto {
@@ -241,11 +292,16 @@ fn row(v: &View, me: DeviceId, names: &HashMap<DeviceId, String>) -> NoteRowDto 
             device_label(names, &v.note.device)
         },
         at_ms: v.note.at_ms,
+        due: tasks()
+            .filter(|l| !l.done)
+            .filter_map(|l| l.ext_get::<Due>(line_ext::DUE))
+            .min_by_key(|d| d.minutes)
+            .and_then(|d| DueDto::of(&d)),
     }
 }
 
 /// Ошибка сохранения для человека.
-fn save_error(e: anyhow::Error) -> String {
+pub(crate) fn save_error(e: anyhow::Error) -> String {
     match e.downcast_ref::<NoteError>() {
         Some(NoteError::TooLarge) => trf(
             "Заметка больше {kb} КБ, правка не сохранена",
@@ -256,7 +312,7 @@ fn save_error(e: anyhow::Error) -> String {
 }
 
 /// Сказать всем окнам, что заметка изменилась.
-fn changed(app: &AppHandle) {
+pub(crate) fn changed(app: &AppHandle) {
     let _ = app.emit("clipwire://notes-changed", ());
 }
 
@@ -296,7 +352,12 @@ pub fn note_save(
 ) -> CmdResult<Option<NoteDto>> {
     let state = app.state::<AppState>();
     let parse = |v: Vec<LineDto>| v.into_iter().map(line_from).collect::<CmdResult<Vec<_>>>();
-    let lines = parse(lines)?;
+    let mut lines = parse(lines)?;
+    let day = {
+        let s = state.settings.lock().unwrap_or_else(|e| e.into_inner());
+        reminders::day_time(&s.remind_time)
+    };
+    reminders::roll(&mut lines, reminders::now(), day);
     let v = match id {
         None => state.notes.create(lines),
         Some(id) => state.notes.save(&note_id(&id)?, &parse(seen)?, lines),
