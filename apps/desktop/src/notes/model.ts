@@ -93,7 +93,8 @@ const ids = new Plugin({
     if (!trs.some((t) => t.getMeta('remote'))) {
       const breaks: [number, Node][] = []
       state.doc.forEach((n, pos) => {
-        if (n.type === clip) return
+        // Незнакомый вид (из новой версии) может быть и многострочным.
+        if (n.type === clip || (n.type === line && n.attrs.kind !== KIND.text)) return
         const text = n.textContent
         for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) breaks.push([pos + 1 + i, n])
       })
@@ -170,6 +171,11 @@ function turn(tr: Transaction, pos: number, to: typeof line, extra: object = {})
   return tr.setNodeMarkup(pos, to, { id, ext, conflict, done: false, ...kind, ...extra })
 }
 
+/** Место после строки с концом выделения; у «выделить всё» — конец заметки. */
+function after({ doc, selection: { $to } }: EditorState): number {
+  return $to.depth ? $to.after() : doc.content.size
+}
+
 /** Новая пустая строка на месте `pos`, курсор в ней. */
 function openLine(tr: Transaction, pos: number, type: typeof line = line): Transaction {
   tr.insert(pos, type.create({ id: newId() }))
@@ -234,7 +240,7 @@ export const toggleTask: Command = (state, dispatch) => {
   })
   if (!found.length) {
     // Курсор в блоке: сам он пунктом не станет, пункт встаёт под ним.
-    dispatch?.(openLine(state.tr, state.selection.$to.after(), task))
+    dispatch?.(openLine(state.tr, after(state), task))
     return true
   }
   const next = found.every(([, n]) => n.type === task) ? line : task
@@ -257,6 +263,12 @@ const enter: Command = (state, dispatch) => {
     if (!end || !n.textContent.endsWith('\n\n')) return newlineInCode(state, dispatch)
     const tr = state.tr.delete($from.pos - 2, $from.pos)
     dispatch?.(openLine(tr, tr.mapping.map($from.after())))
+    return true
+  }
+  if (!$from.depth) {
+    // Выделено всё: Enter, как в любом редакторе, оставляет пустую строку.
+    const tr = state.tr.replaceWith(0, state.doc.content.size, line.create({ id: newId() }))
+    dispatch?.(tr.setSelection(TextSelection.create(tr.doc, 1)))
     return true
   }
   const start = $from.before()
@@ -297,7 +309,7 @@ const backspace: Command = (state, dispatch) => {
 /** Ctrl+B: обернуть выделенное в ** или снять. */
 const bold: Command = (state, dispatch) => {
   const { $from, $to, from, to, empty } = state.selection
-  if (empty || !$from.sameParent($to) || $from.parent.type === clip) return false
+  if (empty || !$from.depth || !$from.sameParent($to) || $from.parent.type === clip) return false
   const text = $from.parent.textContent
   const [a, b] = [$from.parentOffset, $to.parentOffset]
   const tr = state.tr
@@ -340,7 +352,9 @@ export function pasteText(state: EditorState, text: string): Transaction {
   const open = (l: Line) => (l.kind === KIND.text ? 1 : 0)
   const nodes = Fragment.from(lines.map(toNode))
   const tr = state.tr.replaceSelection(new Slice(nodes, open(lines[0]), open(lines[lines.length - 1])))
-  if (tr.doc.lastChild!.type === clip) return openLine(tr, tr.doc.content.size)
+  const { $from: cur } = tr.selection
+  const end = tr.doc.content.size
+  if (cur.parent.type === clip && cur.after() === end) return openLine(tr, end)
   return tr.scrollIntoView()
 }
 
@@ -355,7 +369,7 @@ export function copyText(slice: Slice): string {
 export function addClip(state: EditorState, l: Line): Transaction {
   const { $to } = state.selection
   const n = $to.parent
-  const at = $to.after()
+  const at = after(state)
   const tr = state.tr
   const node = toNode(l)
   const from = n.type === line && n.content.size === 0 ? $to.before() : at
@@ -407,6 +421,15 @@ export function createState(lines: Line[], labels: Labels): EditorState {
         'Shift-Backspace': keepClip(-1),
         Delete: keepClip(1),
         'Mod-Delete': keepClip(1),
+        // То же удаление другими клавишами macOS (macBaseKeymap).
+        'Alt-Backspace': keepClip(-1),
+        'Alt-Delete': keepClip(1),
+        'Alt-d': keepClip(1),
+        ...(baseKeymap['Ctrl-h'] && {
+          'Ctrl-h': keepClip(-1),
+          'Ctrl-d': keepClip(1),
+          'Ctrl-Alt-Backspace': keepClip(1),
+        }),
         ArrowDown: leaveDown('down'),
         ArrowRight: leaveDown('right'),
         ArrowUp: leaveUp,

@@ -669,7 +669,9 @@ impl Engine {
         // история сверяется с книгой (снятое другим не залипает).
         let local_only = inf.edit.as_ref().is_some_and(|e| e.op == Op::Pin)
             && pins.read(|b| b.live(&hash).is_empty());
-        if !local_only {
+        if local_only {
+            pins.update(|b| b.keep_here(&hash));
+        } else {
             self.pin_effect(hash, None).await;
         }
         self.ps.dirty = true;
@@ -799,7 +801,10 @@ impl Engine {
                             match self.pin_item(&e.hash).await {
                                 Some((item, blobs, uploads)) => (Some((item, blobs)), uploads),
                                 None => {
-                                    pins.update(|b| b.finish(&e));
+                                    pins.update(|b| {
+                                        b.finish(&e);
+                                        b.keep_here(&e.hash);
+                                    });
                                     continue 'edits;
                                 }
                             }

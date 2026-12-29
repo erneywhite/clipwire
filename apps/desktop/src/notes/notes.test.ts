@@ -2,7 +2,7 @@
 // Заметки: разметка, правки в редакторе, сохранение. Запуск:
 // node src/notes/notes.test.ts, как остальные *.test.ts.
 import { strict as assert } from 'node:assert'
-import { TextSelection, type Command, type EditorState } from 'prosemirror-state'
+import { AllSelection, TextSelection, type Command, type EditorState } from 'prosemirror-state'
 import { KIND, newLine, NOTE_ROOM, noteSize, sameLines, type Line } from './lines.ts'
 import { inline, parse, plain, serialize } from './md.ts'
 import { addClip, copyText, createState, pasteText, replaceDoc, toLines, toggleTask, typeBox } from './model.ts'
@@ -44,10 +44,10 @@ const run = (s: EditorState, cmd: Command) => {
   cmd(s, (tr) => (out = s.applyTransaction(tr).state))
   return out
 }
-const key = (s: EditorState, name: string) => {
+const key = (s: EditorState, name: string, altKey = false) => {
   let out = s
   const view = { state: s, dispatch: (tr: never) => (out = out.applyTransaction(tr).state), endOfTextblock: () => true }
-  const ev = { key: name, keyCode: 0, ctrlKey: false, altKey: false, metaKey: false, shiftKey: false }
+  const ev = { key: name, keyCode: 0, ctrlKey: false, altKey, metaKey: false, shiftKey: false }
   for (const p of s.plugins) if (p.props.handleKeyDown?.call(p, view as never, ev as never)) break
   return out
 }
@@ -134,6 +134,29 @@ s = s.apply(s.tr.setSelection(TextSelection.create(s.doc, 2, 8)))
 s = s.applyTransaction(s.tr.deleteSelection()).state
 assert.deepEqual(brief(s), ['-рb', '-c'])
 assert.equal(new Set(idsOf(s)).size, 2)
+// Незнакомый вид бывает и многострочным: правка рядом его не режет.
+s = at(open(ln('a', 'x\ny', 77), ln('b', 'z')), 1, 1)
+s = s.applyTransaction(s.tr.insertText('!')).state
+assert.deepEqual(toLines(s.doc).map((l) => [l.kind, l.text]), [[77, 'x\ny'], [0, 'z!']])
+// Удаление по слову (Option на macOS) карточку тоже не склеивает.
+s = at(open(ln('a', 'раз'), ln('b', 'p\nq', KIND.clip)), 1, 0)
+assert.deepEqual(brief(key(s, 'Backspace', true)), ['-раз', '#p\nq'])
+// Вставка строк в начало заметки, которая кончается карточкой.
+s = at(open(ln('a', 'раз'), ln('b', 'два'), ln('c', 'x', KIND.clip)), 0, 3)
+s = s.applyTransaction(pasteText(s, 'one\ntwo')).state
+assert.deepEqual([brief(s), s.selection.$from.index(0)], [['-разone', '-two', '-два', '#x'], 1])
+// Выделено всё (Ctrl+A).
+const all = (...l: Line[]) => {
+  const t = open(...l)
+  return t.apply(t.tr.setSelection(new AllSelection(t.doc)))
+}
+s = all(ln('a', 'раз'), ln('b', 'x', KIND.clip))
+assert.deepEqual(brief(s.apply(addClip(s, ln('c', 'ls', KIND.clip)))), ['-раз', '#x', '#ls', '-'])
+assert.deepEqual(brief(run(all(ln('a', 'x', KIND.clip)), toggleTask)), ['#x', '.'])
+assert.deepEqual(brief(key(s, 'Enter')), ['-'])
+assert.deepEqual(brief(key(s, 'Backspace')).join(''), '-')
+assert.deepEqual(brief(s.applyTransaction(pasteText(s, 'новое')).state), ['-новое'])
+assert.deepEqual(brief(s.applyTransaction(pasteText(s, 'раз\nдва')).state), ['-раз', '-два'])
 // Незнакомый вид и метки не теряются.
 const alien = { ...ln('a', 'x', 77, true), ext: 'AAA=' }
 assert.ok(sameLines(toLines(open(alien).doc), [alien]))

@@ -721,6 +721,11 @@ pub async fn save_settings(
     clipwire_agent::clipboard::set_image_as_file(settings.image_as_file);
     clipwire_agent::service::set_send_kinds(settings.send_kinds.bits());
     clipwire_agent::service::set_retention(settings.retention);
+    if old.retention != settings.retention {
+        // Человек уже согласился удалить старое: не ждать ежечасной чистки.
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || crate::prune_history(&app));
+    }
     clipwire_agent::exclusions::set(&settings.exclusion_rules);
     clipwire_agent::exclusions::set_gitignore(settings.use_gitignore);
 

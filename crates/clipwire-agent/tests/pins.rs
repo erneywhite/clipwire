@@ -1604,3 +1604,49 @@ async fn unpin_then_pin_again_uploads_file_again() -> Result<()> {
     b.stop().await?;
     server.shutdown().await
 }
+
+/// То же, если это содержимое раньше закрепляли в группе и сняли: подпись
+/// закрепу «только здесь» его не снимает.
+#[tokio::test(flavor = "multi_thread")]
+async fn note_keeps_refused_repin() -> Result<()> {
+    let guards = Guards {
+        pin_max: 1,
+        ..Guards::default()
+    };
+    let (server, info) = start_server(guards).await?;
+    let key = GroupKey::generate()?;
+    let mut a = Dev::new("A", &info, &key)?;
+    a.start();
+    a.online().await?;
+    let h2 = a.mem.add("второй", true, "");
+    a.pins.pin(h2, "");
+    a.synced().await?;
+    a.mem.set(&h2, false, "");
+    a.pins.unpin(h2);
+    a.synced().await?;
+    let h1 = a.mem.add("первый", true, "");
+    a.pins.pin(h1, "");
+    a.synced().await?;
+    a.mem.set(&h2, true, "");
+    a.pins.pin(h2, "");
+    a.wait(|e| matches!(e, Event::PinFailed(_)).then_some(()))
+        .await?;
+    a.synced().await?;
+    a.mem.set(&h2, true, "важное");
+    a.pins.set_note(h2, "важное");
+    a.synced().await?;
+    while let Ok(Some(e)) = tokio::time::timeout(Duration::from_millis(300), a.events.recv()).await
+    {
+        a.note(&e);
+    }
+    assert_eq!(a.mem.state(&h2), Some((true, "важное".into())));
+    // Место освободилось: закреп уходит в группу как обычно.
+    a.mem.set(&h1, false, "");
+    a.pins.unpin(h1);
+    a.synced().await?;
+    a.pins.pin(h2, "важное");
+    a.synced().await?;
+    assert_eq!(a.pins.read(|b| b.live(&h2).len()), 1);
+    a.stop().await?;
+    server.shutdown().await
+}

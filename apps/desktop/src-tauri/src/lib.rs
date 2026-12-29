@@ -424,28 +424,33 @@ fn spawn_pruner(app: AppHandle) {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
         loop {
             tick.tick().await;
-            let state = app.state::<AppState>();
-            let retention = state
-                .settings
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .retention;
-            let res = state
-                .history
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .prune(retention, now_ms());
-            match res {
-                Ok(0) => {}
-                Ok(n) => {
-                    tracing::info!("из истории удалено устаревших: {n}");
-                    let _ = app.emit("clipwire://history-changed", ());
-                }
-                Err(e) => tracing::warn!("очистка истории не удалась: {e:#}"),
-            }
-            cache::prune_later(&app);
+            prune_history(&app);
         }
     });
+}
+
+/// Удалить из истории записи старше срока хранения.
+pub fn prune_history(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let retention = state
+        .settings
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retention;
+    let res = state
+        .history
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .prune(retention, now_ms());
+    match res {
+        Ok(0) => {}
+        Ok(n) => {
+            tracing::info!("из истории удалено устаревших: {n}");
+            let _ = app.emit("clipwire://history-changed", ());
+        }
+        Err(e) => tracing::warn!("очистка истории не удалась: {e:#}"),
+    }
+    cache::prune_later(app);
 }
 
 /// Перезапуски идут по одному: два сразу запустили бы два движка, и второй
