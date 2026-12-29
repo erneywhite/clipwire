@@ -3,7 +3,7 @@
 use clipwire_agent::i18n::{tr, trf};
 use std::sync::Mutex;
 
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 use crate::AppState;
@@ -52,7 +52,7 @@ mod linux;
 #[cfg(target_os = "linux")]
 mod portal;
 #[cfg(target_os = "linux")]
-pub use linux::use_xwayland;
+pub use linux::{on_xwayland, use_xwayland};
 #[cfg(target_os = "linux")]
 pub use portal::Portal;
 
@@ -267,22 +267,13 @@ fn show_at(app: &AppHandle, opened: Opened) {
     };
 
     let place = placement();
-    let cursor = app
-        .cursor_position()
-        .unwrap_or(PhysicalPosition::new(0.0, 0.0));
+    let (under, cursor) = crate::cursor_monitor(app);
     // У трея — на главном мониторе: там панель со значком.
     let monitor = if place == Placement::Tray {
-        app.primary_monitor().ok().flatten()
+        app.primary_monitor().ok().flatten().or(under)
     } else {
-        app.monitor_from_point(cursor.x, cursor.y).ok().flatten()
-    }
-    .or_else(|| app.primary_monitor().ok().flatten())
-    // На Wayland у GTK нет «главного» монитора: тогда первый попавшийся.
-    .or_else(|| {
-        app.available_monitors()
-            .ok()
-            .and_then(|m| m.into_iter().next())
-    });
+        under
+    };
     let Some(monitor) = monitor else {
         tracing::debug!("окно вставки: монитор не найден, показываю как есть");
         let _ = w.center();
@@ -332,14 +323,20 @@ fn show_at(app: &AppHandle, opened: Opened) {
         area_x: ax,
         area_w: aw as u32,
     });
-    let _ = w.set_size(PhysicalSize::new(w_px as u32, h_px as u32));
+    let size = (w_px as u32, h_px as u32);
+    if !cfg!(target_os = "linux") || place == Placement::Center {
+        crate::resize_to(&w, scale, size.0, size.1);
+    }
     match place {
         // Wayland: окно ставит оболочка, просьба лишь подсказка.
         Placement::Center => {
             let _ = w.center();
         }
+        Placement::Cursor | Placement::Tray if cfg!(target_os = "linux") => {
+            crate::place_window(&w, scale, (x, y), size);
+        }
         Placement::Cursor | Placement::Tray => {
-            let _ = w.set_position(PhysicalPosition::new(x, y));
+            crate::move_to(&w, scale, x, y);
         }
     }
     let protect = app
@@ -378,8 +375,12 @@ pub fn popup_preview(app: AppHandle, open: bool) -> String {
         return "right".into();
     };
     if !open {
-        let _ = w.set_size(PhysicalSize::new(b.w, b.h));
-        let _ = w.set_position(PhysicalPosition::new(b.x, b.y));
+        if cfg!(target_os = "linux") {
+            crate::place_window(&w, b.scale, (b.x, b.y), (b.w, b.h));
+        } else {
+            crate::resize_to(&w, b.scale, b.w, b.h);
+            crate::move_to(&w, b.scale, b.x, b.y);
+        }
         return "right".into();
     }
     let extra = (PREVIEW_WIDTH * b.scale) as i32;
@@ -389,8 +390,13 @@ pub fn popup_preview(app: AppHandle, open: bool) -> String {
     } else {
         ("left", b.x - extra)
     };
-    let _ = w.set_position(PhysicalPosition::new(x.max(b.area_x), b.y));
-    let _ = w.set_size(PhysicalSize::new(b.w + extra as u32, b.h));
+    let (x, width) = (x.max(b.area_x), b.w + extra as u32);
+    if cfg!(target_os = "linux") {
+        crate::place_window(&w, b.scale, (x, b.y), (width, b.h));
+    } else {
+        crate::move_to(&w, b.scale, x, b.y);
+        crate::resize_to(&w, b.scale, width, b.h);
+    }
     side.into()
 }
 
@@ -685,6 +691,9 @@ pub async fn return_and_paste(app: &AppHandle, label: &str, paste: bool) {
                 .unwrap_or_else(|e| e.into_inner())
         })
         .filter(|&prev| win::focus(prev));
+    // На macOS окно прячет `mac::return_and_paste`: без разрешения на вставку оно
+    // остаётся и объясняет, как его дать.
+    #[cfg(not(target_os = "macos"))]
     if let Some(w) = app.get_webview_window(label) {
         let _ = w.hide();
     }
@@ -747,12 +756,28 @@ pub async fn return_and_paste(app: &AppHandle, label: &str, paste: bool) {
     }
 }
 
-/// Открыть раздел «Универсальный доступ» в Системных настройках.
+/// macOS: может ли Clipwire нажимать клавиши в чужих окнах. На других ОС
+/// такого разрешения нет.
+#[tauri::command]
+pub fn paste_allowed() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        mac::trusted()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
+/// Открыть раздел «Универсальный доступ» в Системных настройках. В интерфейсе
+/// раздел не называем: на macOS 27 у него другое имя.
 #[tauri::command]
 pub fn open_accessibility_settings(app: AppHandle) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         use tauri_plugin_opener::OpenerExt;
+        mac::request_access();
         app.opener()
             .open_url(mac::ACCESSIBILITY_URL, None::<&str>)
             .map_err(|e| e.to_string())
@@ -804,14 +829,16 @@ mod mac {
         fn AXIsProcessTrustedWithOptions(options: *const std::ffi::c_void) -> u8;
     }
 
-    fn trusted() -> bool {
+    pub fn trusted() -> bool {
         // SAFETY: функция без аргументов, только читает состояние.
         unsafe { AXIsProcessTrusted() != 0 }
     }
 
     /// Попросить систему добавить программу в список «Универсального
-    /// доступа» и показать свой запрос (macOS показывает его один раз).
-    fn prompt_access() {
+    /// доступа». Свой запрос macOS показывает не всегда (на 27 не показала ни
+    /// разу), а фокус при этом забирает, и окно вставки прячется. Поэтому
+    /// зовётся только с кнопки, которая и так ведёт в настройки.
+    pub fn request_access() {
         let dict = NSDictionary::from_slices(
             &[&*NSString::from_str("AXTrustedCheckOptionPrompt")],
             &[&*NSNumber::new_bool(true)],
@@ -830,7 +857,6 @@ mod mac {
         let act = action(paste, trusted(), label);
         tracing::debug!(?act, ?prev, "вставка в прежнюю программу");
         if act == Action::AskAccess {
-            prompt_access();
             let _ = app.emit_to(label, "clipwire://need-accessibility", ());
             return;
         }

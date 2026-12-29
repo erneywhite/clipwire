@@ -417,5 +417,20 @@ const en: Record<string, string> = {
 
   'Убрать': 'Remove',
   'Не назначено': 'Not set',
+  'Напоминания': 'Reminders',
+  'Напоминать на этом устройстве': 'Remind on this device',
+  'О пунктах заметок, у которых есть дата. Остальные устройства группы напоминают сами.':
+    'About note tasks that have a date. The other devices of the group remind on their own.',
+  'Показывать': 'Show as',
+  'Своё окно висит в углу до ответа. Системные уведомления слушаются «Не беспокоить», но быстро уходят, и ответить можно только в заметке.':
+    'The Clipwire window stays in the corner until you answer. System notifications respect Do Not Disturb but go away quickly, and you can only answer in the note.',
+  'Своё окно': 'Clipwire window',
+  'Системные': 'System',
+  'Звук напоминания': 'Reminder sound',
+  'Время для дат без времени': 'Time for dates without a time',
+  '«Завтра» сработает в этот час.': '“Tomorrow” goes off at this time.',
+  'Доступ выдан, вставка работает.': 'Access is granted, pasting works.',
+  'Вставка пока не работает: macOS не разрешила Clipwire нажимать клавиши. Нажмите «Открыть настройки» и включите его в открывшемся списке.':
+    'Pasting does not work yet: macOS has not allowed Clipwire to press keys. Press “Open Settings” and turn it on in the list that opens.',
 }
 export default en

@@ -1,4 +1,5 @@
 // Строки заметки, как их отдаёт и принимает Rust (`notes.rs`).
+import type { Due } from './due.ts'
 
 export interface SourceApp {
   name: string
@@ -16,6 +17,10 @@ export interface Line {
   app: SourceApp | null
   /** С какого устройства этот вариант строки; null — обычная строка. */
   conflict: string | null
+  /** Срок пункта. */
+  due: Due | null
+  /** До какого момента отложено напоминание, мс Unix. */
+  snooze: number | null
 }
 
 /** Виды строк, как `note::kind` в clipwire-core. */
@@ -26,7 +31,11 @@ export function newId(): string {
 }
 
 export function newLine(kind: number, text: string): Line {
-  return { id: newId(), kind, text, done: false, ext: '', app: null, conflict: null }
+  return { id: newId(), kind, text, done: false, ext: '', app: null, conflict: null, due: null, snooze: null }
+}
+
+function sameDue(a: Due | null, b: Due | null): boolean {
+  return a === b || (!!a && !!b && a.at === b.at && a.time === b.time && a.repeat === b.repeat)
 }
 
 export function sameLines(a: Line[], b: Line[]): boolean {
@@ -40,7 +49,9 @@ export function sameLines(a: Line[], b: Line[]): boolean {
         x.text === y.text &&
         x.done === y.done &&
         x.ext === y.ext &&
-        x.conflict === y.conflict
+        x.conflict === y.conflict &&
+        x.snooze === y.snooze &&
+        sameDue(x.due, y.due)
       )
     })
   )
@@ -62,5 +73,5 @@ const utf8 = new TextEncoder()
 
 /** Размер строк в заметке, с округлением вверх. `ext` приходит в base64. */
 export function noteSize(lines: Line[]): number {
-  return lines.reduce((n, l) => n + utf8.encode(l.text).length + Math.ceil(l.ext.length * 0.75) + 24, 0)
+  return lines.reduce((n, l) => n + utf8.encode(l.text).length + Math.ceil(l.ext.length * 0.75) + (l.due ? 32 : 0) + 24, 0)
 }

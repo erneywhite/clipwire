@@ -10,6 +10,8 @@ license.workspace = true
 [dependencies]
 anyhow = "1.0.104"
 chacha20poly1305 = "0.11.0"
+# Местное время напоминаний (reminders.rs).
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 clipwire-core = { path = "../clipwire-core", features = ["tokio"] }
 directories = "6.0.0"
 getrandom = "0.4"

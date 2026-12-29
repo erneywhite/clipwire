@@ -14,10 +14,12 @@ import {
   type Transaction,
 } from 'prosemirror-state'
 import { Decoration, DecorationSet } from 'prosemirror-view'
+import { findDue, without, type Due, type Found } from './due.ts'
+import { t } from '../lib/i18n.ts'
 import { KIND, newId, newLine, type Line } from './lines.ts'
 import { inline, parse, serialize } from './md.ts'
 
-const attrs = { id: { default: '' }, ext: { default: '' }, conflict: { default: null }, done: { default: false } }
+const attrs = { id: { default: '' }, ext: { default: '' }, conflict: { default: null }, done: { default: false }, due: { default: null }, snooze: { default: null } }
 
 export const schema = new Schema({
   nodes: {
@@ -49,7 +51,7 @@ const { line, task, clip } = schema.nodes
 
 function toNode(l: Line): Node {
   const text = l.text ? schema.text(l.text) : null
-  const a = { id: l.id, ext: l.ext, conflict: l.conflict, done: l.done }
+  const a = { id: l.id, ext: l.ext, conflict: l.conflict, done: l.done, due: l.due, snooze: l.snooze }
   if (l.kind === KIND.task) return task.create(a, text)
   if (l.kind === KIND.clip) return clip.create({ ...a, app: l.app }, text)
   return line.create({ ...a, kind: l.kind }, text)
@@ -60,9 +62,9 @@ export function toDoc(lines: Line[]): Node {
 }
 
 function toLine(n: Node): Line {
-  const { id, ext, conflict, done } = n.attrs
+  const { id, ext, conflict, done, due, snooze } = n.attrs
   const kind = n.type === task ? KIND.task : n.type === clip ? KIND.clip : n.attrs.kind
-  return { id, kind, text: n.textContent, done, ext, app: n.attrs.app ?? null, conflict }
+  return { id, kind, text: n.textContent, done, ext, app: n.attrs.app ?? null, conflict, due, snooze }
 }
 
 export function toLines(doc: Node): Line[] {
@@ -88,7 +90,7 @@ const ids = new Plugin({
         return
       }
       const kind = n.type === line ? { kind: KIND.text } : {}
-      tr.setNodeMarkup(pos, null, { ...n.attrs, ...kind, id: newId(), ext: '', conflict: null })
+      tr.setNodeMarkup(pos, null, { ...n.attrs, ...kind, id: newId(), ext: '', conflict: null, due: null, snooze: null })
     })
     if (!trs.some((t) => t.getMeta('remote'))) {
       const breaks: [number, Node][] = []
@@ -110,16 +112,66 @@ const ids = new Plugin({
 /** Разметка в строках. Строка с курсором показывается исходным текстом. */
 export const markup = new PluginKey<boolean>('markup')
 
+/** Строка (её id), под которой открыт выбор срока. */
+export const picking = new PluginKey<string | null>('picking')
+
+const pickPlugin = new Plugin<string | null>({
+  key: picking,
+  state: { init: () => null, apply: (tr, v) => (tr.getMeta(picking) !== undefined ? tr.getMeta(picking) : v) },
+})
+
+/** Срок, написанный словами в строке с курсором, у которой срока ещё нет. */
+export function suggestion(state: EditorState): (Found & { pos: number }) | null {
+  const { $from, empty } = state.selection
+  if (!empty || !$from.depth) return null
+  const n = $from.parent
+  if (n.type === clip || n.attrs.due || n.attrs.done || (n.type === line && n.attrs.kind !== KIND.text)) return null
+  const found = findDue(n.textContent)
+  return found && { ...found, pos: $from.before() }
+}
+
+/** Поставить строке срок (она становится пунктом) или убрать его. */
+export function setDue(state: EditorState, pos: number, due: Due | null, cut: Found['cut'] = []): Transaction {
+  const tr = state.tr
+  const n = state.doc.nodeAt(pos)!
+  const rest = without(n.textContent, cut)
+  // Кроме срока в строке ничего нет: пустой пункт никому не нужен.
+  if (cut.length && rest) {
+    tr.insertText(rest, pos + 1, pos + 1 + n.content.size)
+    tr.setSelection(TextSelection.create(tr.doc, pos + 1 + rest.length))
+  }
+  // Пункт меняется по одному атрибуту: отмена иначе вернула бы и старый `ext`
+  // поверх меток, которые тем временем пришли с другого устройства.
+  if (n.type === task) return tr.setNodeAttribute(pos, 'due', due).setNodeAttribute(pos, 'snooze', null)
+  const { id, ext, conflict, done } = n.attrs
+  return tr.setNodeMarkup(pos, due ? task : null, { ...(due ? {} : n.attrs), id, ext, conflict, done, due, snooze: null })
+}
+
+const acceptDue: Command = (state, dispatch) => {
+  const s = suggestion(state)
+  if (!s) return false
+  dispatch?.(setDue(state, s.pos, s.due, s.cut).scrollIntoView())
+  return true
+}
+
 export interface Labels {
   link: string
+  /** Подпись подсказки срока. */
+  due: (due: Due) => string
+  /** Сюда редактор рисует выбор срока. */
+  pick: HTMLElement
   conflict: (device: string) => string
   clear: string
 }
+
+export { acceptDue }
 
 function decorate(state: EditorState, labels: Labels): DecorationSet {
   const focused = markup.getState(state)
   const { from, to } = state.selection
   const out: Decoration[] = []
+  const pick = picking.getState(state)
+  const hint = focused && !pick ? suggestion(state) : null
   state.doc.forEach((n, pos) => {
     const end = pos + n.nodeSize
     if (n.attrs.conflict !== null) {
@@ -134,6 +186,24 @@ function decorate(state: EditorState, labels: Labels): DecorationSet {
         return b
       }
       out.push(Decoration.widget(end, note, { side: -1, key: `clash-${n.attrs.id}-${pos}` }))
+    }
+    if (pick === n.attrs.id) {
+      out.push(Decoration.widget(end, () => labels.pick, { side: -1, key: 'pick', stopEvent: () => true, ignoreSelection: true }))
+    }
+    if (hint?.pos === pos) {
+      for (const [a, b] of hint.cut) out.push(Decoration.inline(pos + 1 + a, pos + 1 + b, { class: 'due-word' }))
+      const text = labels.due(hint.due)
+      const chip = () => {
+        const b = document.createElement('button')
+        b.className = 'due-hint'
+        b.type = 'button'
+        b.contentEditable = 'false'
+        const key = document.createElement('kbd')
+        key.textContent = 'Tab'
+        b.append(text, key)
+        return b
+      }
+      out.push(Decoration.widget(end, chip, { side: -1, key: `due-${pos}-${text}` }))
     }
     if (n.type === clip) return
     const active = focused && from < end && to > pos
@@ -306,22 +376,114 @@ const backspace: Command = (state, dispatch) => {
   return true
 }
 
-/** Ctrl+B: обернуть выделенное в ** или снять. */
-const bold: Command = (state, dispatch) => {
-  const { $from, $to, from, to, empty } = state.selection
-  if (empty || !$from.depth || !$from.sameParent($to) || $from.parent.type === clip) return false
-  const text = $from.parent.textContent
-  const [a, b] = [$from.parentOffset, $to.parentOffset]
-  const tr = state.tr
-  if (text.slice(a - 2, a) === '**' && text.slice(b, b + 2) === '**') {
-    tr.delete(to, to + 2).delete(from - 2, from)
-  } else {
-    tr.insertText('**', to).insertText('**', from)
-    tr.setSelection(TextSelection.create(tr.doc, from + 2, to + 2))
-  }
-  dispatch?.(tr)
-  return true
+export type Mark = 'bold' | 'code' | 'link'
+
+/** Слово вокруг курсора; `null` — курсор не в слове. */
+function wordAt(text: string, at: number): [number, number] | null {
+  const from = at - /[\p{L}\p{N}_-]*$/u.exec(text.slice(0, at))![0].length
+  const to = at + /^[\p{L}\p{N}_-]*/u.exec(text.slice(at))![0].length
+  return from < to ? [from, to] : null
 }
+
+/** Знаки вокруг кода: в самом тексте такой подряд идущей серии быть не должно. */
+function fence(text: string): string {
+  return '`'.repeat(Math.max(0, ...(text.match(/`+/g) ?? []).map((x) => x.length)) + 1)
+}
+
+/**
+ * Жирный, код или ссылка: разметить выделенное, слово под курсором или снять
+ * уже стоящую разметку. В блоке кода разметки нет, там команда не работает.
+ */
+export const format =
+  (mark: Mark): Command =>
+  (state, dispatch) => {
+    const { from, to, empty } = state.selection
+    const parts: { pos: number; text: string; a: number; b: number }[] = []
+    const rows: { pos: number; node: Node }[] = []
+    let plainLines = true
+    state.doc.nodesBetween(from, to, (n, pos) => {
+      if (n.type !== line && n.type !== task) {
+        plainLines = false
+        return false
+      }
+      // Выделение кончается в самом начале строки (Shift+↓): она ни при чём.
+      if (!empty && to === pos + 1 && from < pos) return false
+      plainLines &&= n.type === line && n.attrs.kind === KIND.text
+      rows.push({ pos, node: n })
+      let [a, b] = [Math.max(0, from - pos - 1), Math.min(n.content.size, to - pos - 1)]
+      const text = n.textContent
+      // «** слово **» жирным не считается: пробелы по краям остаются снаружи.
+      while (a < b && /\s/.test(text[a])) a++
+      while (a < b && /\s/.test(text[b - 1])) b--
+      if (empty || a < b) parts.push({ pos: pos + 1, text, a, b })
+      return false
+    })
+    if (!parts.length) return false
+    const tr = state.tr
+
+    // Несколько обычных строк кодом — это блок.
+    if (mark === 'code' && parts.length > 1 && plainLines) {
+      const [first, last] = [rows[0], rows[rows.length - 1]]
+      const text = rows.map((r) => r.node.textContent).join('\n')
+      const at = first.pos
+      const { id, ext } = first.node.attrs
+      tr.replaceWith(at, last.pos + last.node.nodeSize, clip.create({ id, ext }, schema.text(text)))
+      tr.setSelection(TextSelection.create(tr.doc, at + 1 + text.length))
+      dispatch?.(tr.scrollIntoView())
+      return true
+    }
+
+    // Второе нажатие «Ссылка»: адрес ещё пустой, и разбор её ссылкой не считает.
+    const blank = (text: string) =>
+      [...text.matchAll(/\[([^\]\n]+)\]\(https?:\/\/\)/g)].map((m) => {
+        const [from, to, close] = [m.index, m.index + m[0].length, m.index + 1 + m[1].length]
+        return { kind: 'link', from, to, marks: [[from, from + 1], [close, to]] as [number, number][] }
+      })
+    const tokens = (text: string) => (mark === 'link' ? [...blank(text), ...inline(text)] : inline(text))
+    const inside = parts.map((p) => tokens(p.text).find((x) => x.kind === mark && x.marks.length > 0 && x.from <= p.a && p.b <= x.to))
+    if (inside.every(Boolean)) {
+      parts.forEach((p, i) => {
+        for (const [a, b] of [...inside[i]!.marks].reverse()) tr.delete(tr.mapping.map(p.pos + a), tr.mapping.map(p.pos + b))
+      })
+      dispatch?.(tr)
+      return true
+    }
+
+    if (mark === 'link') {
+      // Ссылка одна: из первой выделенной строки.
+      const p = parts[0]
+      const [a, b] = p.a < p.b ? [p.a, p.b] : (wordAt(p.text, p.a) ?? [p.a, p.a])
+      const picked = p.text.slice(a, b)
+      const isUrl = /^https?:\/\/\S+$/.test(picked)
+      const label = isUrl || !picked ? t('текст') : picked
+      const url = isUrl ? picked : 'https://'
+      tr.insertText(`[${label}](${url})`, p.pos + a, p.pos + b)
+      // Выделено то, что осталось вписать.
+      const start = p.pos + a + (label === picked ? label.length + 3 : 1)
+      tr.setSelection(TextSelection.create(tr.doc, start, start + (label === picked ? url : label).length))
+      dispatch?.(tr.scrollIntoView())
+      return true
+    }
+
+    let picked: [number, number] | null = null
+    parts.forEach((p, i) => {
+      if (inside[i]) return
+      const [a, b] = p.a < p.b ? [p.a, p.b] : (wordAt(p.text, p.a) ?? [p.a, p.a])
+      const sign = mark === 'bold' ? '**' : fence(p.text.slice(a, b))
+      const [x, y] = [tr.mapping.map(p.pos + a), tr.mapping.map(p.pos + b)]
+      // Второе нажатие убирает пустую пару, в которую ничего не вписали.
+      if (a === b && p.text.slice(a - sign.length, a) === sign && p.text.slice(a, a + sign.length) === sign) {
+        tr.delete(x - sign.length, x + sign.length)
+        return
+      }
+      tr.insertText(sign, y).insertText(sign, x)
+      picked = [x + sign.length, y + sign.length]
+      if (empty && a < b) picked = [picked[0] + p.a - a, picked[0] + p.a - a]
+    })
+    if (parts.length === 1 && picked) tr.setSelection(TextSelection.create(tr.doc, picked[0], picked[1]))
+    dispatch?.(tr.scrollIntoView())
+    return true
+  }
 
 const BOX = /^(?:[-*] )?\[([ xX]?)\] /
 
@@ -386,10 +548,20 @@ export function addClip(state: EditorState, l: Line): Transaction {
  * курсор и отмена своих правок остаются на месте.
  */
 export function replaceDoc(state: EditorState, lines: Line[]): Transaction | null {
-  const next = toDoc(lines).content
-  const cur = state.doc.content
+  const doc = toDoc(lines)
+  const next = doc.content
+  // Сначала срок, галка и метки: замена всей строки увела бы из неё курсор и
+  // стёрла бы отмену набранного.
+  const byId = new Map<string, Node>()
+  next.forEach((n) => byId.set(n.attrs.id, n))
+  const tr = state.tr
+  state.doc.forEach((n, pos) => {
+    const to = byId.get(n.attrs.id)
+    if (to && to.type === n.type && !n.hasMarkup(to.type, to.attrs)) tr.setNodeMarkup(pos, null, to.attrs)
+  })
+  const cur = tr.doc.content
   const start = cur.findDiffStart(next)
-  if (start === null) return null
+  if (start === null) return tr.docChanged ? tr.setMeta('addToHistory', false) : null
   let { a, b } = cur.findDiffEnd(next)!
   // Одинаковые куски с двух сторон могли перекрыться («aa» → «aaa»).
   const over = start - Math.min(a, b)
@@ -397,8 +569,7 @@ export function replaceDoc(state: EditorState, lines: Line[]): Transaction | nul
     a += over
     b += over
   }
-  const doc = toDoc(lines)
-  return state.tr.replace(start, a, doc.slice(start, b)).setMeta('addToHistory', false)
+  return tr.replace(start, a, doc.slice(start, b)).setMeta('addToHistory', false)
 }
 
 export function createState(lines: Line[], labels: Labels): EditorState {
@@ -412,7 +583,8 @@ export function createState(lines: Line[], labels: Labels): EditorState {
         'Mod-z': undo,
         'Mod-y': redo,
         'Shift-Mod-z': redo,
-        'Mod-b': bold,
+        'Mod-b': format('bold'),
+        Tab: acceptDue,
         Enter: enter,
         'Shift-Enter': enter,
         'Mod-Enter': exitCode,
@@ -436,6 +608,7 @@ export function createState(lines: Line[], labels: Labels): EditorState {
       }),
       keymap(baseKeymap),
       ids,
+      pickPlugin,
       markupPlugin(labels),
     ],
   })

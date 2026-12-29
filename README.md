@@ -97,7 +97,8 @@ install the client right away.
    Or run once in Terminal: `xattr -dr com.apple.quarantine /Applications/Clipwire.app`.
    This is needed only once: updates are installed by Clipwire itself.
 3. Clipwire lives in the menu bar (there is no Dock icon); press Cmd+Shift+V to open the paste window.
-4. To paste right into the window you were in, Clipwire needs the **Accessibility** permission. On the
+4. To paste right into the window you were in, Clipwire needs the **Accessibility** permission
+   (newer macOS may name this section differently). On the
    first paste it explains how to give it and opens the right page of System Settings; until then the
    chosen entry is just put on the clipboard. Updates keep the permission: every version is signed
    with the same certificate.
@@ -304,22 +305,47 @@ searches, Enter moves to the editor, Esc goes back.
 
 - `[]` and a space at the start of a line, or the **Task** button, make a task with a checkbox.
   Enter continues the list, an empty task ends it.
+- The row above the note makes the selected text or the word under the cursor bold, code or a link,
+  and a second press removes it. Several selected plain lines become a code block. In a detached note the
+  same buttons are in the window header.
 - Light Markdown works: `` `code` ``, `**bold**` (Ctrl+B), `[link](https://…)`. A code block starts
   with three backticks and Enter. The line with the cursor shows its source text. Ctrl+click opens
   a link (Cmd+click on macOS).
-- **Add to note** in the entry menu, or **From clipboard** under the note, adds copied text. Double
-  click it to paste it into the previous window. The down arrow or a click below it moves to the
+- **Add to note** in the entry menu, or **From clipboard** under the note, adds copied text. Its
+  **Paste** button (shown on hover) pastes it into the previous window. The down arrow or a click below it moves to the
   line under it; Enter at the start of the block adds a line above it.
-- **Detach note** shows the note in a small window that stays on top. It comes back in the same place
-  after Clipwire restarts.
+- **Detach note** shows the note in its own window that stays on top. It comes back in the same place
+  after Clipwire restarts, and the next detached note opens at the size you last chose.
 
 If two devices change the same note while offline, the changes are merged line by line. When both
 changed the same line, both versions stay, the second one marked with its device.
 
 Notes are encrypted with the group key; the server sees only how many there are, their size and
 when they change. A note can be up to 256 KB. Syncing needs a server with protocol `clipwire/14`;
-with an older one notes stay on the device. There are no images, files or reminders yet. AI tools
-cannot see notes.
+with an older one notes stay on the device. There are no images or files yet. AI tools cannot see notes.
+
+### Dates and reminders
+
+A task can have a date. Write it in words right in the line: `tomorrow at 6pm`, `friday 10am`,
+`in 2 hours`, `31.12`, `every monday at 9` (Russian phrases work too). Clipwire underlines the
+phrase and shows the exact date under the line; Tab or a click sets it and takes the phrase out of
+the text. The **Remind** button or a click on the date opens the same thing as a field, with repeat
+(day, week, month, year) and **Remove date**.
+
+When the time comes, a small window appears in the corner of the screen. It does not take the
+keyboard focus and stays until you answer: **Done** checks the task, or moves a repeating one to
+its next date; **Snooze** puts it off for 10 minutes, an hour or until tomorrow. The cross hides
+the reminder on this device only; a repeating task left unanswered reminds again on its next date. Several reminders share one window, and those missed while
+Clipwire was not running appear at the next start. An answer on one device closes the window on
+the others once they are online.
+
+Under **General → Reminders** you can switch to system notifications, change the hour for dates
+without a time (9:00 by default), turn the sound off or stop reminders on this device. macOS does not
+pop up notifications of the app you are in, so while Clipwire itself is in front its own window is shown. On Wayland
+without XWayland system notifications are the default, because a program cannot choose where its
+window goes. The time is local: a task set for 9:00 goes off at 9:00 in the time zone of each
+device. Clipwire has to be running to remind. A device with a version older than reminders keeps
+the dates but does not show them.
 
 ## Exclusions
 
@@ -916,7 +942,7 @@ everything works through the relay, only slightly slower.
 GitHub Actions builds the image: `ghcr.io/erneywhite/clipwire-server:latest` (the latest `main`)
 and `:X.Y.Z` for releases. The image is rebuilt every Monday so base-image updates reach the
 server even without new commits. `latest` follows `main`, so for a server you rely on, pin the
-version number: `ghcr.io/erneywhite/clipwire-server:0.13.0`.
+version number: `ghcr.io/erneywhite/clipwire-server:0.14.0`.
 
 **Through a Docker control panel or plain `docker compose`:**
 

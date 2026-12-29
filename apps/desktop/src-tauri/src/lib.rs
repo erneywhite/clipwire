@@ -9,10 +9,13 @@ mod editor;
 mod file_proto;
 mod files;
 mod link;
+#[cfg(target_os = "linux")]
+mod linux_window;
 mod mcp;
 pub mod mcp_bridge;
 mod notes;
 mod popup;
+mod reminders;
 mod settings_window;
 mod sound;
 mod storage;
@@ -490,7 +493,13 @@ pub async fn stop_service(app: &AppHandle) {
 /// и оно всплывало пустым прямоугольником. Окну вставки защита выставляется
 /// в момент показа (`popup::show`).
 pub fn apply_capture_protection(app: &AppHandle, on: bool) {
-    for label in ["settings", "popup", "editor", mcp::CONSENT_WINDOW] {
+    for label in [
+        "settings",
+        "popup",
+        "editor",
+        mcp::CONSENT_WINDOW,
+        reminders::WINDOW,
+    ] {
         if let Some(w) = app.get_webview_window(label)
             && (label == "settings" || w.is_visible().unwrap_or(false))
         {
@@ -525,8 +534,51 @@ pub fn apply_window_background(app: &AppHandle, hex: &str) {
         if notes::is_window(&label) {
             let _ = w.set_background_color(Some(color));
         }
+        // Новый фон снова закрасил углы.
+        round_corners(&w);
     }
 }
+
+/// Скруглить окно без системной рамки: на macOS она одна и даёт углы. Радиус
+/// тот же, что `--radius-window` в `tokens.css`.
+#[cfg(target_os = "macos")]
+fn round_corners(w: &tauri::WebviewWindow) {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    if w.is_decorated().unwrap_or(true) {
+        return;
+    }
+    let win = w.clone();
+    let _ = w.run_on_main_thread(move || {
+        let Ok(ns) = win.ns_window() else {
+            return;
+        };
+        let ns = ns.cast::<AnyObject>();
+        // SAFETY: главный поток, окно живо, пока держим `win`; вид и слой
+        // проверены на null (`setWantsLayer` создаёт слой сразу).
+        unsafe {
+            let view: *mut AnyObject = msg_send![ns, contentView];
+            if view.is_null() {
+                return;
+            }
+            let _: () = msg_send![view, setWantsLayer: true];
+            let layer: *mut AnyObject = msg_send![view, layer];
+            if layer.is_null() {
+                return;
+            }
+            let _: () = msg_send![layer, setCornerRadius: 12.0f64];
+            let _: () = msg_send![layer, setMasksToBounds: true];
+            let clear: *mut AnyObject = msg_send![class!(NSColor), clearColor];
+            let _: () = msg_send![ns, setOpaque: false];
+            let _: () = msg_send![ns, setBackgroundColor: clear];
+            // Тень считается по видимой форме окна.
+            let _: () = msg_send![ns, invalidateShadow];
+        }
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+fn round_corners(_: &tauri::WebviewWindow) {}
 
 /// Последний цвет фона из темы, для окон, созданных после его выбора.
 static WINDOW_BACKGROUND: Mutex<Option<tauri::window::Color>> = Mutex::new(None);
@@ -620,8 +672,74 @@ pub fn ensure_window_as(
         builder = builder.background_color(color);
     }
     let w = builder.build().map_err(|e| e.to_string())?;
+    round_corners(&w);
     tracing::debug!("создано окно {label}");
     Ok((w, true))
+}
+
+/// Монитор, на котором курсор, и место курсора в пикселях этого монитора. Нет
+/// такого — главный, а без главного (Wayland) первый попавшийся.
+///
+/// На macOS tao отдаёт курсор в пикселях с масштабом главного монитора, а
+/// монитор ищет по точкам: на Retina прямой поиск почти всегда промахивается.
+pub fn cursor_monitor(app: &AppHandle) -> (Option<tauri::Monitor>, tauri::PhysicalPosition<f64>) {
+    let cursor = app.cursor_position().unwrap_or_default();
+    let primary = app.primary_monitor().ok().flatten();
+    let k = match &primary {
+        Some(m) if cfg!(target_os = "macos") => m.scale_factor(),
+        _ => 1.0,
+    };
+    let (x, y) = (cursor.x / k, cursor.y / k);
+    if let Ok(Some(m)) = app.monitor_from_point(x, y) {
+        let k = if cfg!(target_os = "macos") {
+            m.scale_factor()
+        } else {
+            1.0
+        };
+        return (Some(m), tauri::PhysicalPosition::new(x * k, y * k));
+    }
+    let any = || app.available_monitors().ok()?.into_iter().next();
+    (primary.or_else(any), cursor)
+}
+
+/// Поставить окно в точку монитора с масштабом `scale`. macOS пересчитывает
+/// пиксели по монитору, где окно стоит сейчас, а не куда его ставят.
+pub fn move_to(w: &tauri::WebviewWindow, scale: f64, x: i32, y: i32) {
+    let p = tauri::PhysicalPosition::new(x, y);
+    let _ = if cfg!(target_os = "macos") {
+        w.set_position(p.to_logical::<f64>(scale))
+    } else {
+        w.set_position(p)
+    };
+}
+
+/// Размер окна в пикселях монитора с масштабом `scale`, см. [`move_to`].
+pub fn resize_to(w: &tauri::WebviewWindow, scale: f64, width: u32, height: u32) {
+    let s = tauri::PhysicalSize::new(width, height);
+    let _ = if cfg!(target_os = "macos") {
+        w.set_size(s.to_logical::<f64>(scale))
+    } else {
+        w.set_size(s)
+    };
+}
+
+/// Место и размер сразу. macOS растягивает окно от нижнего края, поэтому там
+/// место ставится последним. На Windows последним размер: при переходе на
+/// монитор с другим масштабом система меняет его сама.
+pub fn place_window(w: &tauri::WebviewWindow, scale: f64, at: (i32, i32), size: (u32, u32)) {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = scale;
+        linux_window::place(w, at, size, false);
+    }
+    #[cfg(not(target_os = "linux"))]
+    if cfg!(target_os = "macos") {
+        resize_to(w, scale, size.0, size.1);
+        move_to(w, scale, at.0, at.1);
+    } else {
+        move_to(w, scale, at.0, at.1);
+        resize_to(w, scale, size.0, size.1);
+    }
 }
 
 /// Включена ли «Скрывать окна при демонстрации экрана».
@@ -756,6 +874,7 @@ pub fn run() {
         ))
         .invoke_handler(tauri::generate_handler![
             popup::open_accessibility_settings,
+            popup::paste_allowed,
             commands::get_status,
             commands::set_paused,
             commands::invite_code,
@@ -853,6 +972,10 @@ pub fn run() {
             mcp::ai_log_clear,
             mcp::ai_client_access,
             mcp::ai_client_remove,
+            reminders::reminders_list,
+            reminders::reminders_system_default,
+            reminders::reminders_fit,
+            reminders::reminders_answer,
         ])
         .setup(|app| {
             #[cfg(target_os = "linux")]
@@ -912,6 +1035,7 @@ pub fn run() {
             let background = std::env::args().any(|a| a == "--background");
             let popup = std::env::args().any(|a| a == "--popup");
             notes::restore_windows(app.handle());
+            reminders::spawn(app.handle());
             if popup {
                 popup::show(app.handle());
             } else if std::env::args().any(|a| a == "--note") {

@@ -4,6 +4,7 @@
   import { ago } from '../lib/format'
   import { t } from '../lib/i18n'
   import { deviceName } from '../lib/platform'
+  import { dueShort, isLate } from './due'
   import { plain } from './md'
 
   let {
@@ -29,12 +30,10 @@
     if (selected) list?.querySelector(`[data-id="${selected}"]`)?.scrollIntoView({ block: 'nearest' })
   })
 
+  const count = (r: NoteRow) => (r.total ? [t('{done} из {total}', { done: r.done, total: r.total })] : [])
+
   function meta(r: NoteRow): string {
-    return [
-      ...(r.total ? [t('{done} из {total}', { done: r.done, total: r.total })] : []),
-      r.device ? deviceName(r.device) : t('Это устройство'),
-      ago(r.at_ms),
-    ].join(' · ')
+    return [...count(r), r.device ? deviceName(r.device) : t('Это устройство'), ago(r.at_ms)].join(' · ')
   }
 </script>
 
@@ -58,7 +57,11 @@
         <div>
           <b>{plain(r.title) || t('Пустая заметка')}</b>
           {#if r.excerpt}<span class="ex">{plain(r.excerpt)}</span>{/if}
-          <span class="meta">{meta(r)}</span>
+          {#if r.due}
+            <span class="meta"><span class:late={isLate(r.due)}>{dueShort(r.due)}</span>{count(r).map((c) => ` · ${c}`)}</span>
+          {:else}
+            <span class="meta">{meta(r)}</span>
+          {/if}
         </div>
       </li>
     {/each}
@@ -124,6 +127,9 @@
     font-family: var(--font-mono);
     font-size: var(--text-xs);
     color: var(--c-muted);
+  }
+  .late {
+    color: var(--c-danger);
   }
   p {
     margin: var(--space-2);

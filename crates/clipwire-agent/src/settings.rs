@@ -106,6 +106,14 @@ pub struct Settings {
     pub use_gitignore: bool,
     /// Доступ ИИ-инструментов к истории через MCP.
     pub ai: AiSettings,
+    /// Напоминать о пунктах заметок на этом устройстве.
+    pub remind_here: bool,
+    /// Напоминания системными уведомлениями, а не своим окном. `None` —
+    /// человек не выбирал.
+    pub remind_system: Option<bool>,
+    /// Во сколько напоминать о пункте, у которого есть только день: `ЧЧ:ММ`.
+    pub remind_time: String,
+    pub sound_on_remind: bool,
 }
 
 /// Доступ ИИ-инструментов (Claude Code, Codex, Cursor…) к истории через MCP.
@@ -442,6 +450,10 @@ impl Default for Settings {
             exclusion_rules: crate::exclusions::defaults(),
             use_gitignore: false,
             ai: AiSettings::default(),
+            remind_here: true,
+            remind_system: None,
+            remind_time: "09:00".into(),
+            sound_on_remind: true,
         }
     }
 }

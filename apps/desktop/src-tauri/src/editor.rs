@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use clipwire_agent::i18n::tr;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::AppState;
 
@@ -67,22 +67,19 @@ pub async fn editor_open(app: AppHandle, id: String) -> Result<(), String> {
         })?
         .0;
 
-    let cursor = app
-        .cursor_position()
-        .unwrap_or(PhysicalPosition::new(0.0, 0.0));
-    let monitor = app
-        .monitor_from_point(cursor.x, cursor.y)
-        .ok()
-        .flatten()
-        .or_else(|| app.primary_monitor().ok().flatten());
-    if let Some(m) = monitor {
+    if let (Some(m), _) = crate::cursor_monitor(&app) {
         let area = m.work_area();
         let (aw, ah) = (area.size.width as f64, area.size.height as f64);
         let (ww, wh) = ((aw * SHARE) as i32, (ah * SHARE) as i32);
         let x = area.position.x + (aw as i32 - ww) / 2;
         let y = area.position.y + (ah as i32 - wh) / 2;
-        let _ = w.set_size(PhysicalSize::new(ww as u32, wh as u32));
-        let _ = w.set_position(PhysicalPosition::new(x, y));
+        let size = (ww as u32, wh as u32);
+        if cfg!(target_os = "linux") {
+            crate::place_window(&w, m.scale_factor(), (x, y), size);
+        } else {
+            crate::resize_to(&w, m.scale_factor(), size.0, size.1);
+            crate::move_to(&w, m.scale_factor(), x, y);
+        }
     } else {
         let _ = w.center();
     }

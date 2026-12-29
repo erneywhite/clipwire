@@ -8,6 +8,7 @@
     "preview",
     "editor",
     "consent",
+    "reminder",
     "note-*"
   ],
   "permissions": [

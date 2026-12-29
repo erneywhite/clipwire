@@ -2,10 +2,11 @@
 // Заметки: разметка, правки в редакторе, сохранение. Запуск:
 // node src/notes/notes.test.ts, как остальные *.test.ts.
 import { strict as assert } from 'node:assert'
+import { undo } from 'prosemirror-history'
 import { AllSelection, TextSelection, type Command, type EditorState } from 'prosemirror-state'
 import { KIND, newLine, NOTE_ROOM, noteSize, sameLines, type Line } from './lines.ts'
 import { inline, parse, plain, serialize } from './md.ts'
-import { addClip, copyText, createState, pasteText, replaceDoc, toLines, toggleTask, typeBox } from './model.ts'
+import { addClip, copyText, createState, format, type Mark, pasteText, replaceDoc, setDue, suggestion, toLines, toggleTask, typeBox } from './model.ts'
 import { NoteSync, type Note, type NoteView } from './sync.ts'
 
 const ln = (id: string, text: string, kind: number = KIND.text, done = false): Line => ({
@@ -32,7 +33,7 @@ assert.deepEqual(brief(parse(serialize(fenced))), brief(fenced), 'блок с ``
 assert.deepEqual(brief(parse('```\nне закрыт')), ['-```', '-не закрыт'])
 
 // ── Редактор ──
-const labels = { link: '', conflict: () => '', clear: '' }
+const labels = { link: '', conflict: () => '', clear: '', due: () => '', pick: null as never }
 const open = (...l: Line[]) => createState(l, labels)
 const at = (s: EditorState, row: number, off: number) => {
   let pos = 1 + off
@@ -277,6 +278,93 @@ assert.deepEqual([calls.at(-1), s2.unsaved], [['d', ['-было'], ['-стало
 const third = new Fake()
 new NoteSync(api, third, { id: 'd', lines: [], synced: true })
 assert.deepEqual(brief(third.lines), brief(new Fake().lines), 'черновик используется один раз')
+
+// ── Строка форматирования ──
+const sel = (s: EditorState, a: number, b: number) => s.apply(s.tr.setSelection(TextSelection.create(s.doc, a, b)))
+/** Нажать кнопку на строке `text` с выделением a…b: текст и что выделено потом. */
+const press = (mark: Mark, text: string, a: number, b = a) => {
+  const x = run(sel(open(ln('a', text)), a + 1, b + 1), format(mark))
+  const { from, to } = x.selection
+  return [toLines(x.doc)[0].text, x.doc.textBetween(from, to)]
+}
+assert.deepEqual(press('bold', 'раз два три', 4, 7), ['раз **два** три', 'два'])
+assert.deepEqual(press('bold', 'раз два три', 3, 8), ['раз **два** три', 'два'], 'пробелы остаются снаружи')
+assert.deepEqual(press('bold', 'раз два три', 5), ['раз **два** три', ''], 'слово под курсором')
+assert.deepEqual(press('bold', 'раз **два** три', 7), ['раз два три', ''], 'снимается из середины слова')
+assert.deepEqual(press('bold', 'раз ', 4), ['раз ****', ''])
+assert.deepEqual(press('bold', 'раз ****', 6), ['раз ', ''], 'пустая пара убирается')
+assert.deepEqual(press('code', 'набери a`b тут', 7, 10), ['набери ``a`b`` тут', 'a`b'])
+assert.deepEqual(press('code', 'набери `ls` тут', 9), ['набери ls тут', ''])
+assert.deepEqual(press('link', 'наш сайт', 4, 8), ['наш [сайт](https://)', 'https://'])
+assert.deepEqual(press('link', 'см. https://x.org/a', 4, 19), ['см. [текст](https://x.org/a)', 'текст'])
+assert.deepEqual(press('link', 'наш [сайт](https://x.org)', 6), ['наш сайт', ''])
+assert.equal(press('link', 'наш [сайт](https://) тут', 11, 19)[0], 'наш сайт тут', 'второе нажатие снимает пустую ссылку')
+assert.equal(format('bold')(at(open(ln('a', 'код', KIND.clip)), 0, 1)), false, 'в блоке кода не работает')
+s = open(ln('a', 'раз'), ln('b', 'два', KIND.task), ln('c', ''))
+s = run(sel(s, 1, s.doc.content.size - 1), format('bold'))
+assert.deepEqual(brief(s), ['-**раз**', '.**два**', '-'], 'несколько строк')
+assert.deepEqual(brief(run(sel(s, 1, s.doc.content.size - 1), format('bold'))), ['-раз', '.два', '-'])
+s = open(ln('a', 'npm ci'), ln('b', ''), ln('c', 'npm test'), ln('d', 'дальше'))
+s = run(sel(s, 3, 14), format('code'))
+assert.deepEqual(brief(s), ['#npm ci\n\nnpm test', '-дальше'], 'обычные строки становятся блоком')
+assert.equal(new Set(idsOf(s)).size, 2)
+s = open(ln('a', 'npm ci'), ln('b', 'npm test'))
+s = run(s.apply(s.tr.setSelection(new AllSelection(s.doc))), format('code'))
+assert.deepEqual(brief(s), ['#npm ci\nnpm test'], 'Ctrl+A')
+s = open(ln('a', 'npm ci'), ln('b', 'npm test'), ln('c', 'дальше'))
+s = run(sel(s, 1, 19), format('code'))
+assert.deepEqual(brief(s), ['#npm ci\nnpm test', '-дальше'], 'Shift+↓: последняя строка не выделена')
+s = open(ln('a', 'раз'), ln('b', 'два', 77))
+assert.deepEqual(brief(run(sel(s, 1, 9), format('code'))).length, 2, 'незнакомая строка в блок не уходит')
+s = open({ ...ln('a', 'раз'), ext: 'AAAA' }, ln('b', 'два'))
+assert.equal(toLines(run(sel(s, 1, 9), format('code')).doc)[0].ext, 'AAAA')
+
+// ── Сроки ──
+const tab = (l: Line, off = l.text.length) => key(at(open(l), 0, off), 'Tab')
+s = tab(ln('a', 'Созвон завтра в 18 с Лёхой'))
+assert.deepEqual(brief(s), ['.Созвон с Лёхой'], 'Tab ставит срок, строка становится пунктом')
+assert.equal(idsOf(s)[0], 'a')
+const set = toLines(s.doc)[0].due!
+assert.deepEqual([set.at.slice(10), set.time, set.repeat], ['T18:00', true, 0])
+assert.equal(suggestion(s), null, 'второй срок не предлагается')
+assert.deepEqual(brief(tab(ln('a', 'завтра в 18'))), ['.завтра в 18'], 'текст из одного срока не пропадает')
+assert.deepEqual(brief(tab(ln('a', 'просто текст'))), ['-просто текст'])
+assert.equal(suggestion(at(open(ln('a', 'завтра в 18', KIND.clip)), 0, 3)), null, 'в блоке срок не ищется')
+assert.equal(suggestion(at(open(ln('a', 'завтра в 18', KIND.task, true)), 0, 3)), null, 'сделанному срок не нужен')
+
+// Срок остаётся у своей строки и не копируется в новую.
+const dated = { ...ln('a', 'раздва', KIND.task), due: { at: '2030-01-05T10:00', time: true, repeat: 2 }, snooze: 5 }
+s = key(at(open(dated), 0, 3), 'Enter')
+assert.deepEqual(toLines(s.doc).map((l) => [l.text, l.due?.at, l.snooze]), [['раз', dated.due.at, 5], ['два', undefined, null]])
+assert.ok(sameLines(toLines(open(dated).doc), [dated]), 'срок проходит через редактор')
+assert.ok(!sameLines([dated], [{ ...dated, due: { ...dated.due, repeat: 1 } }]))
+// Новый срок отменяет «отложить»; обычная строка срока не держит.
+s = open(dated)
+s = s.apply(setDue(s, 0, { ...dated.due, at: '2030-02-01T10:00' }))
+assert.deepEqual([toLines(s.doc)[0].due!.at, toLines(s.doc)[0].snooze], ['2030-02-01T10:00', null])
+s = run(at(open(dated), 0, 0), toggleTask)
+assert.equal(toLines(s.doc)[0].due, null)
+s = open(dated)
+s = s.apply(setDue(s, 0, null))
+assert.deepEqual([brief(s), toLines(s.doc)[0].due], [['.раздва'], null], 'без срока остаётся пунктом')
+// Срок поменялся на другом устройстве.
+const moved = { ...dated, due: { ...dated.due, at: '2030-01-12T10:00' }, snooze: null }
+s = open(dated)
+assert.ok(sameLines(toLines(s.apply(replaceDoc(s, [moved])!).doc), [moved]))
+// Меняются одни метки: курсор на месте, набранное перед этим отменяется.
+s = at(open(dated, ln('b', 'ещё')), 0, 3)
+s = s.apply(s.tr.insertText('!'))
+s = s.apply(replaceDoc(s, [{ ...moved, text: 'раз!два' }, ln('b', 'ещё')])!)
+assert.equal(s.selection.from, 5)
+s = run(s, undo)
+assert.deepEqual([toLines(s.doc)[0].text, toLines(s.doc)[0].due!.at], ['раздва', moved.due.at])
+
+// Отмена не возвращает старый срок и метки поверх пришедших с другого устройства.
+s = open({ ...dated, ext: 'AAAA' })
+s = s.apply(setDue(s, 0, { ...dated.due, at: '2030-02-01T10:00' }))
+s = s.apply(replaceDoc(s, [{ ...toLines(s.doc)[0], ext: 'BBBB' }])!)
+s = run(s, undo)
+assert.deepEqual([toLines(s.doc)[0].due!.at, toLines(s.doc)[0].ext], ['2030-02-01T10:00', 'BBBB'])
 
 // Размер — по байтам UTF-8, с метками; длинная строка не размечается.
 assert.equal(noteSize([{ ...ln('a', 'яя'), ext: 'AAAA' }]), 4 + 3 + 24)

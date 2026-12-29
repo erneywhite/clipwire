@@ -12,11 +12,12 @@ use std::sync::Mutex;
 use clipwire_agent::history::is_local_only;
 use clipwire_agent::i18n::{tr, trf};
 use clipwire_agent::notes::View;
+use clipwire_agent::reminders;
 use clipwire_core::item::SourceApp;
-use clipwire_core::note::{Line, LineId, MAX_NOTE_BYTES, NoteError, kind, line_ext};
+use clipwire_core::note::{Due, Line, LineId, MAX_NOTE_BYTES, NoteError, Snooze, kind, line_ext};
 use clipwire_core::{Content, DeviceId, Ext, ExtList, NoteId};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Window};
+use tauri::{AppHandle, Emitter, Manager, Window};
 
 use crate::AppState;
 use crate::commands::{SourceAppDto, parse_id, png_url};
@@ -27,6 +28,9 @@ const WINDOW_PREFIX: &str = "note-";
 /// Где стояли откреплённые окна: после перезапуска (в том числе ради
 /// обновления) они открываются снова.
 const WINDOWS_FILE: &str = "note-windows.json";
+/// Размер, до которого человек последний раз растянул окно заметки:
+/// `[ширина, высота]` в логических пикселях. С ним открываются следующие.
+const SIZE_FILE: &str = "note-window-size.json";
 /// Длина заголовка и строки под ним в списке, символов.
 const HEAD_CHARS: usize = 200;
 /// Больше строк список не показывает, остальное находит поиск.
@@ -52,6 +56,33 @@ pub struct LineDto {
     /// устройствах: имя устройства. Вернулось пустым — пометку сняли.
     #[serde(default)]
     conflict: Option<String>,
+    /// Срок пункта. Вернулся пустым — срок убрали.
+    #[serde(default)]
+    due: Option<DueDto>,
+    /// До какого момента отложено напоминание, мс Unix.
+    #[serde(default)]
+    snooze: Option<i64>,
+}
+
+/// Срок пункта в интерфейсе.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DueDto {
+    /// Местное время: `2026-12-30T19:00`.
+    at: String,
+    /// Время задано, а не только день.
+    time: bool,
+    /// См. `note::repeat`.
+    repeat: u16,
+}
+
+impl DueDto {
+    fn of(d: &Due) -> Option<Self> {
+        Some(Self {
+            at: reminders::due_text(d)?,
+            time: d.time,
+            repeat: d.repeat,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -74,6 +105,8 @@ pub struct NoteRowDto {
     /// Кто правил последним; пусто — это устройство.
     device: String,
     at_ms: i64,
+    /// Ближайший срок несделанного пункта.
+    due: Option<DueDto>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -91,11 +124,11 @@ pub struct ClipDto {
     local_only: bool,
 }
 
-fn hex(b: &[u8]) -> String {
+pub(crate) fn hex(b: &[u8]) -> String {
     data_encoding::HEXLOWER.encode(b)
 }
 
-fn unhex<const N: usize>(s: &str) -> CmdResult<[u8; N]> {
+pub(crate) fn unhex<const N: usize>(s: &str) -> CmdResult<[u8; N]> {
     data_encoding::HEXLOWER
         .decode(s.as_bytes())
         .ok()
@@ -103,7 +136,7 @@ fn unhex<const N: usize>(s: &str) -> CmdResult<[u8; N]> {
         .ok_or_else(|| tr("Неверный id элемента").to_string())
 }
 
-fn note_id(s: &str) -> CmdResult<NoteId> {
+pub(crate) fn note_id(s: &str) -> CmdResult<NoteId> {
     unhex(s).map(NoteId)
 }
 
@@ -143,6 +176,11 @@ fn line_dto(l: &Line, names: &HashMap<DeviceId, String>) -> LineDto {
             name: a.name,
         }),
         conflict: by.map(|d| device_label(names, &d)),
+        due: l.ext_get::<Due>(line_ext::DUE).and_then(|d| DueDto::of(&d)),
+        snooze: l
+            .ext_get::<Snooze>(line_ext::SNOOZE)
+            .filter(|s| Some(s.due) == l.ext_get::<Due>(line_ext::DUE).map(|d| d.minutes))
+            .map(|s| s.until),
     }
 }
 
@@ -159,13 +197,50 @@ fn line_from(d: LineDto) -> CmdResult<Line> {
     if d.conflict.is_none() {
         ext.retain(|e| e.tag != line_ext::CONFLICT);
     }
-    Ok(Line {
+    let mut l = Line {
         id: LineId(unhex(&d.id)?),
         kind: d.kind,
         text: d.text,
         done: d.done,
         ext,
-    })
+    };
+    // Нетронутые метки не переписывать: строка должна совпасть с сохранённой.
+    let had: Option<Due> = l.ext_get(line_ext::DUE);
+    match d.due {
+        None => l.ext.retain(|e| e.tag != line_ext::DUE),
+        Some(new) if had.and_then(|h| DueDto::of(&h)).as_ref() != Some(&new) => {
+            let mut due = reminders::parse_due(&new.at, new.time, new.repeat)
+                .ok_or_else(|| tr("Строка заметки пришла повреждённой").to_string())?;
+            // Поменяли только время или повтор: 31-е, которое сейчас стоит на
+            // 28 февраля, должно вернуться на 31-е.
+            if let Some(h) =
+                had.filter(|h| h.minutes.div_euclid(1440) == due.minutes.div_euclid(1440))
+            {
+                due.day = h.day;
+            }
+            l.ext_set(line_ext::DUE, &due);
+        }
+        Some(_) => {}
+    }
+    match d.snooze {
+        // Метку о прошлом сроке редактор не видел, и пропавшей она не считается:
+        // иначе `seen` разойдётся с сохранённым, и удалённая строка вернётся.
+        None if l
+            .ext_get::<Snooze>(line_ext::SNOOZE)
+            .is_some_and(|s| had.is_some_and(|d| d.minutes == s.due)) =>
+        {
+            l.ext.retain(|e| e.tag != line_ext::SNOOZE);
+        }
+        None => {}
+        Some(until) => {
+            let old = l.ext_get::<Snooze>(line_ext::SNOOZE).map(|s| s.until);
+            let due = l.ext_get::<Due>(line_ext::DUE).map(|d| d.minutes);
+            if let Some(due) = due.filter(|_| old != Some(until)) {
+                l.ext_set(line_ext::SNOOZE, &Snooze { until, due });
+            }
+        }
+    }
+    Ok(l)
 }
 
 fn note_dto(v: &View, names: &HashMap<DeviceId, String>) -> NoteDto {
@@ -241,11 +316,16 @@ fn row(v: &View, me: DeviceId, names: &HashMap<DeviceId, String>) -> NoteRowDto 
             device_label(names, &v.note.device)
         },
         at_ms: v.note.at_ms,
+        due: tasks()
+            .filter(|l| !l.done)
+            .filter_map(|l| l.ext_get::<Due>(line_ext::DUE))
+            .min_by_key(|d| d.minutes)
+            .and_then(|d| DueDto::of(&d)),
     }
 }
 
 /// Ошибка сохранения для человека.
-fn save_error(e: anyhow::Error) -> String {
+pub(crate) fn save_error(e: anyhow::Error) -> String {
     match e.downcast_ref::<NoteError>() {
         Some(NoteError::TooLarge) => trf(
             "Заметка больше {kb} КБ, правка не сохранена",
@@ -256,7 +336,7 @@ fn save_error(e: anyhow::Error) -> String {
 }
 
 /// Сказать всем окнам, что заметка изменилась.
-fn changed(app: &AppHandle) {
+pub(crate) fn changed(app: &AppHandle) {
     let _ = app.emit("clipwire://notes-changed", ());
 }
 
@@ -296,7 +376,12 @@ pub fn note_save(
 ) -> CmdResult<Option<NoteDto>> {
     let state = app.state::<AppState>();
     let parse = |v: Vec<LineDto>| v.into_iter().map(line_from).collect::<CmdResult<Vec<_>>>();
-    let lines = parse(lines)?;
+    let mut lines = parse(lines)?;
+    let day = {
+        let s = state.settings.lock().unwrap_or_else(|e| e.into_inner());
+        reminders::day_time(&s.remind_time)
+    };
+    reminders::roll(&mut lines, reminders::now(), day);
     let v = match id {
         None => state.notes.create(lines),
         Some(id) => state.notes.save(&note_id(&id)?, &parse(seen)?, lines),
@@ -485,7 +570,9 @@ pub fn remember(window: &Window) {
         return;
     };
     // Свёрнутое окно Windows ставит за край экрана.
-    if window.is_minimized().unwrap_or(false) || s.width == 0 {
+    // Развёрнутое на весь экран — не выбранный размер.
+    let full = window.is_maximized().unwrap_or(false) || window.is_fullscreen().unwrap_or(false);
+    if full || window.is_minimized().unwrap_or(false) || s.width == 0 {
         return;
     }
     let place = Place {
@@ -495,16 +582,47 @@ pub fn remember(window: &Window) {
         h: s.height,
     };
     let id = window.label().trim_start_matches(WINDOW_PREFIX).to_string();
-    places(window.app_handle(), |l| {
+    let resized = places(window.app_handle(), |l| {
         // Закрытое окно не возвращать.
-        if let Some(old) = l.get_mut(&id) {
+        l.get_mut(&id).is_some_and(|old| {
+            let resized = (old.w, old.h) != (place.w, place.h);
             *old = place;
-        }
+            resized
+        })
     });
+    // Только если размер меняли: иначе окно, открытое раньше, вернуло бы свой.
+    if resized {
+        let s = s.to_logical::<f64>(window.scale_factor().unwrap_or(1.0));
+        let file = size_file(window.app_handle());
+        let res = serde_json::to_vec(&[s.width, s.height])
+            .map_err(anyhow::Error::from)
+            .and_then(|b| clipwire_agent::state::write_atomic(&file, &b));
+        if let Err(e) = res {
+            tracing::warn!("размер окна заметки не сохранился: {e:#}");
+        }
+    }
+}
+
+fn size_file(app: &AppHandle) -> std::path::PathBuf {
+    app.state::<AppState>().paths.dir.join(SIZE_FILE)
+}
+
+/// Размер нового окна в физических пикселях: прошлый выбор или из конфига, но
+/// не больше рабочей области `area`.
+fn new_size(saved: Option<[f64; 2]>, conf: (u32, u32), scale: f64, area: (u32, u32)) -> (u32, u32) {
+    let (w, h) = match saved {
+        Some([w, h]) if w.is_finite() && h.is_finite() => {
+            ((w * scale).round() as u32, (h * scale).round() as u32)
+        }
+        _ => conf,
+    };
+    (w.min(area.0), h.min(area.1))
 }
 
 /// Человек закрыл окно: после перезапуска его не открывать.
 pub fn forget(window: &Window) {
+    // Размер пригодится следующему окну.
+    remember(window);
     let id = window.label().trim_start_matches(WINDOW_PREFIX).to_string();
     places(window.app_handle(), |l| l.remove(&id));
 }
@@ -512,6 +630,7 @@ pub fn forget(window: &Window) {
 fn open_window(app: &AppHandle, id: &NoteId, focus: bool) -> CmdResult<()> {
     let (w, created) =
         crate::ensure_window_as(app, WINDOW, &format!("{WINDOW_PREFIX}{}", id.hex()))?;
+    let mut put = None;
     if created {
         let saved = places(app, |l| l.get(&id.hex()).copied()).filter(|p| {
             app.available_monitors().is_ok_and(|m| {
@@ -522,21 +641,37 @@ fn open_window(app: &AppHandle, id: &NoteId, focus: bool) -> CmdResult<()> {
             })
         });
         if let Some(p) = saved {
-            let _ = w.set_position(PhysicalPosition::new(p.x, p.y));
-            let _ = w.set_size(PhysicalSize::new(p.w, p.h));
+            let scale = w.scale_factor().unwrap_or(1.0);
+            crate::place_window(&w, scale, (p.x, p.y), (p.w, p.h));
+            put = Some(p);
         } else {
             // У курсора, но целиком на экране.
-            let cursor = app.cursor_position().unwrap_or_default();
-            if let (Ok(Some(m)), Ok(s)) =
-                (app.monitor_from_point(cursor.x, cursor.y), w.outer_size())
-            {
+            let (monitor, cursor) = crate::cursor_monitor(app);
+            if let (Some(m), Ok(s), Ok(scale)) = (monitor, w.inner_size(), w.scale_factor()) {
                 let a = m.work_area();
+                let last = std::fs::read(size_file(app))
+                    .ok()
+                    .and_then(|b| serde_json::from_slice(&b).ok());
+                // Окно создано на другом мониторе, масштаб там может быть свой.
+                let k = m.scale_factor() / scale;
+                let conf = (
+                    (f64::from(s.width) * k).round() as u32,
+                    (f64::from(s.height) * k).round() as u32,
+                );
+                let (width, height) =
+                    new_size(last, conf, m.scale_factor(), (a.size.width, a.size.height));
                 let fit = |c: f64, start: i32, len: u32, size: u32| {
                     (c as i32).min(start + len as i32 - size as i32).max(start)
                 };
-                let x = fit(cursor.x, a.position.x, a.size.width, s.width);
-                let y = fit(cursor.y, a.position.y, a.size.height, s.height);
-                let _ = w.set_position(PhysicalPosition::new(x, y));
+                let x = fit(cursor.x, a.position.x, a.size.width, width);
+                let y = fit(cursor.y, a.position.y, a.size.height, height);
+                crate::place_window(&w, m.scale_factor(), (x, y), (width, height));
+                put = Some(Place {
+                    x,
+                    y,
+                    w: width,
+                    h: height,
+                });
             }
         }
     }
@@ -546,12 +681,15 @@ fn open_window(app: &AppHandle, id: &NoteId, focus: bool) -> CmdResult<()> {
         let _ = w.set_focus();
     }
     if let (Ok(p), Ok(s)) = (w.outer_position(), w.inner_size()) {
-        let place = Place {
+        let real = Place {
             x: p.x,
             y: p.y,
             w: s.width,
             h: s.height,
         };
+        // macOS и GTK двигают окно позже, и здесь оно ещё старого размера: потеря
+        // фокуса сочла бы новый размер выбором человека.
+        let place = put.filter(|_| !cfg!(windows)).unwrap_or(real);
         places(app, |l| l.insert(id.hex(), place));
     }
     Ok(())
@@ -597,6 +735,24 @@ pub fn restore_windows(app: &AppHandle) {
 mod tests {
     use super::*;
     use clipwire_core::Note;
+
+    #[test]
+    fn window_size() {
+        let area = (2880, 1700);
+        assert_eq!(new_size(None, (780, 900), 1.5, area), (780, 900));
+        assert_eq!(
+            new_size(Some([700.0, 500.0]), (780, 900), 1.5, area),
+            (1050, 750)
+        );
+        assert_eq!(
+            new_size(Some([700.0, 5000.0]), (780, 900), 1.5, area),
+            (1050, 1700)
+        );
+        assert_eq!(
+            new_size(Some([f64::NAN, 1.0]), (780, 900), 1.0, area),
+            (780, 900)
+        );
+    }
 
     fn view(lines: Vec<Line>) -> View {
         View {
@@ -664,6 +820,30 @@ mod tests {
         })
         .unwrap();
         assert_eq!(cleared.ext, l.ext[..1]);
+    }
+
+    /// «Отложить» о прошлом сроке (его слили с «Готово» другого устройства)
+    /// проходит через редактор: иначе удалённая строка возвращалась бы.
+    #[test]
+    fn stale_snooze_survives_editor() {
+        let mut l = line(kind::TASK, "полить цветы", false);
+        let due = reminders::parse_due("2026-12-30T19:00", true, 1).unwrap();
+        l.ext_set(line_ext::DUE, &due);
+        let pass = |l: &Line| line_dto(l, &HashMap::new());
+        let snooze = |due| Snooze { until: 5, due };
+        l.ext_set(line_ext::SNOOZE, &snooze(due.minutes - 1440));
+        assert_eq!(pass(&l).snooze, None);
+        assert_eq!(line_from(pass(&l)).unwrap(), l);
+        // Действующее проходит тоже, а снятое в редакторе пропадает.
+        l.ext_set(line_ext::SNOOZE, &snooze(due.minutes));
+        assert_eq!(pass(&l).snooze, Some(5));
+        assert_eq!(line_from(pass(&l)).unwrap(), l);
+        let off = line_from(LineDto {
+            snooze: None,
+            ..pass(&l)
+        })
+        .unwrap();
+        assert_eq!(off.ext_get::<Snooze>(line_ext::SNOOZE), None);
     }
 
     /// Значок программы хранится в заметке один раз, а виден у всех вставок.
