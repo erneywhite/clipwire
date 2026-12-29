@@ -8,7 +8,7 @@ import { ScrambleTextPlugin } from 'gsap/ScrambleTextPlugin';
 import { Flip } from 'gsap/Flip';
 import { SplitText } from 'gsap/SplitText';
 import Lenis from 'lenis';
-import { fetchStats, mergeStats, showStars, showDownloads, type Stats, type OsKey } from '../lib/stats';
+import { fetchStats, mergeStats, newer, showStars, showDownloads, type Stats, type OsKey } from '../lib/stats';
 import 'lenis/dist/lenis.css';
 
 gsap.registerPlugin(ScrollTrigger, MotionPathPlugin, DrawSVGPlugin, ScrambleTextPlugin, Flip, SplitText);
@@ -104,7 +104,8 @@ const pr = new Intl.PluralRules(document.documentElement.lang);
 const extra = data as unknown as { dlForms: Record<string, string>; stats: Stats };
 
 function applyStats(s: Stats) {
-  if (s.latest && s.latest !== data.version) applyVersion(s.latest);
+  // Сразу после выпуска stats.json ещё помнит прошлую версию.
+  if (s.latest && newer(s.latest, data.version)) applyVersion(s.latest);
   const star = document.querySelector<HTMLElement>('[data-stars]');
   if (star && s.stars !== null) {
     star.hidden = !showStars(s.stars);

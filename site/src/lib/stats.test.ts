@@ -1,6 +1,6 @@
 // Проверка подсчёта загрузок: node src/lib/stats.test.ts (Node 22.18+ понимает TypeScript сам).
 import assert from 'node:assert/strict';
-import { countDownloads, latestOf, mergeStats, osOfAsset, showDownloads, showStars, STARS_MIN } from './stats.ts';
+import { countDownloads, latestOf, mergeStats, osOfAsset, showDownloads, showStars, STARS_MIN, newer } from './stats.ts';
 
 // Установщики считаются, служебные файлы автообновления — нет.
 assert.equal(osOfAsset('Clipwire_0.9.7_windows_x64-setup.exe'), 'windows');
@@ -55,5 +55,10 @@ assert.equal(mergeStats({ stars: 38, downloads: null, latest: null }, stored).st
 assert.equal(mergeStats({ stars: null, downloads: null, latest: '0.10.0' }, { stars: null, downloads: null, latest: '0.9.9' }).latest, '0.10.0');
 // Ничего не известно.
 assert.deepEqual(mergeStats(null, undefined), { stars: null, downloads: null, latest: null });
+
+// Сайт только что залит с новой версией, а stats.json ещё о прошлой.
+assert.equal(newer('0.13.0', '0.14.0'), false);
+assert.equal(newer('0.14.0', '0.14.0'), false);
+assert.equal(newer('0.14.1', '0.14.0'), true);
 
 console.log('stats: ok');
