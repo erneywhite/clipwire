@@ -12,7 +12,7 @@
   import { deviceName, isMac } from '../lib/platform'
   import { NOTE_ROOM, noteSize, type Line } from './lines'
   import { inline } from './md'
-  import { addClip, copyText, createState, pasteText, replaceDoc, toggleTask, toLines, typeBox } from './model'
+  import { addClip, copyText, createState, lineBelow, pasteText, replaceDoc, toggleTask, toLines, typeBox } from './model'
   import { NoteSync, type Note, type SaveState } from './sync'
 
   let {
@@ -201,6 +201,15 @@
         return !!link
       },
       handleDOMEvents: {
+        // Щелчок по пустому месту под последним блоком.
+        mousedown(_v, e) {
+          const last = v.dom.lastElementChild
+          if (e.button !== 0 || e.target !== v.dom || !last || e.clientY <= last.getBoundingClientRect().bottom) return false
+          if (!lineBelow(v.state, v.dispatch)) return false
+          e.preventDefault()
+          v.focus()
+          return true
+        },
         click(_v, e) {
           const b = (e.target as HTMLElement).closest<HTMLElement>('.clash')
           if (!b) return false

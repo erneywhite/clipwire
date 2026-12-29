@@ -71,7 +71,11 @@ export function toLines(doc: Node): Line[] {
   return out
 }
 
-/** У каждой строки свой id: вставка и перетаскивание могут его повторить. */
+/**
+ * У каждой строки свой id: вставка и перетаскивание могут его повторить.
+ * Перевод строки бывает только внутри блока: остаток блока, попавший в
+ * обычную строку, расходится по строкам заметки.
+ */
 const ids = new Plugin({
   appendTransaction(trs, _old, state) {
     if (!trs.some((t) => t.docChanged)) return null
@@ -86,6 +90,18 @@ const ids = new Plugin({
       const kind = n.type === line ? { kind: KIND.text } : {}
       tr.setNodeMarkup(pos, null, { ...n.attrs, ...kind, id: newId(), ext: '', conflict: null })
     })
+    if (!trs.some((t) => t.getMeta('remote'))) {
+      const breaks: [number, Node][] = []
+      state.doc.forEach((n, pos) => {
+        if (n.type === clip) return
+        const text = n.textContent
+        for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) breaks.push([pos + 1 + i, n])
+      })
+      // С конца: места перед разрезом не сдвигаются.
+      for (const [pos, n] of breaks.reverse()) {
+        tr.delete(pos, pos + 1).split(pos, 1, [{ type: n.type, attrs: { id: newId() } }])
+      }
+    }
     return tr.docChanged ? tr : null
   },
 })
@@ -154,6 +170,60 @@ function turn(tr: Transaction, pos: number, to: typeof line, extra: object = {})
   return tr.setNodeMarkup(pos, to, { id, ext, conflict, done: false, ...kind, ...extra })
 }
 
+/** Новая пустая строка на месте `pos`, курсор в ней. */
+function openLine(tr: Transaction, pos: number, type: typeof line = line): Transaction {
+  tr.insert(pos, type.create({ id: newId() }))
+  return tr.setSelection(TextSelection.create(tr.doc, pos + 1)).scrollIntoView()
+}
+
+/** Под последним блоком нет строки, куда встать курсору: завести её. */
+export const lineBelow: Command = (state, dispatch) => {
+  if (state.doc.lastChild!.type !== clip) return false
+  dispatch?.(openLine(state.tr, state.doc.content.size))
+  return true
+}
+
+/** Стрелка вниз или вправо с конца последнего блока. */
+const leaveDown =
+  (dir: 'down' | 'right'): Command =>
+  (state, dispatch, view) => {
+    const { $from, empty } = state.selection
+    if (!empty || $from.after() !== state.doc.content.size || $from.parent.type !== clip) return false
+    const edge = dir === 'down' ? view?.endOfTextblock('down') : $from.parentOffset === $from.parent.content.size
+    return edge ? lineBelow(state, dispatch) : false
+  }
+
+/** Стрелка вверх из блока в самом начале заметки. */
+const leaveUp: Command = (state, dispatch, view) => {
+  const { $from, empty } = state.selection
+  if (!empty || $from.before() !== 0 || $from.parent.type !== clip || !view?.endOfTextblock('up')) return false
+  dispatch?.(openLine(state.tr, 0))
+  return true
+}
+
+/**
+ * Backspace в начале и Delete в конце не склеивают блок с соседом: пустой
+ * сосед убирается, к непустому переходит курсор.
+ */
+const keepClip =
+  (dir: -1 | 1): Command =>
+  (state, dispatch) => {
+    const { $from, empty } = state.selection
+    const n = $from.parent
+    if (!empty || $from.parentOffset !== (dir < 0 ? 0 : n.content.size)) return false
+    const edge = dir < 0 ? $from.before() : $from.after()
+    const near = dir < 0 ? state.doc.resolve(edge).nodeBefore : state.doc.resolve(edge).nodeAfter
+    if (!near || (n.type !== clip && near.type !== clip)) return false
+    const tr = state.tr
+    if (near.content.size === 0) tr.delete(Math.min(edge, edge + dir * near.nodeSize), Math.max(edge, edge + dir * near.nodeSize))
+    else {
+      tr.setSelection(TextSelection.create(tr.doc, edge + dir))
+      if (n.content.size === 0) tr.delete($from.before(), $from.after())
+    }
+    dispatch?.(tr.scrollIntoView())
+    return true
+  }
+
 /** Кнопка «Пункт»: выделенные строки становятся пунктами или обратно. */
 export const toggleTask: Command = (state, dispatch) => {
   const { from, to } = state.selection
@@ -162,7 +232,11 @@ export const toggleTask: Command = (state, dispatch) => {
     if (n.type === line || n.type === task) found.push([pos, n])
     return false
   })
-  if (!found.length) return false
+  if (!found.length) {
+    // Курсор в блоке: сам он пунктом не станет, пункт встаёт под ним.
+    dispatch?.(openLine(state.tr, state.selection.$to.after(), task))
+    return true
+  }
   const next = found.every(([, n]) => n.type === task) ? line : task
   const tr = state.tr
   for (const [pos, n] of found) if (n.type !== next) turn(tr, pos, next)
@@ -174,13 +248,15 @@ const enter: Command = (state, dispatch) => {
   const { $from, $to } = state.selection
   const n = $from.parent
   if (n.type === clip) {
+    if (state.selection.empty && $from.parentOffset === 0 && n.content.size > 0) {
+      dispatch?.(openLine(state.tr, $from.before()))
+      return true
+    }
     // Две пустые строки подряд в конце заканчивают блок.
     const end = $from.parentOffset === n.content.size && state.selection.empty
     if (!end || !n.textContent.endsWith('\n\n')) return newlineInCode(state, dispatch)
     const tr = state.tr.delete($from.pos - 2, $from.pos)
-    const after = tr.mapping.map($from.after())
-    tr.insert(after, line.create({ id: newId() }))
-    dispatch?.(tr.setSelection(TextSelection.create(tr.doc, after + 1)).scrollIntoView())
+    dispatch?.(openLine(tr, tr.mapping.map($from.after())))
     return true
   }
   const start = $from.before()
@@ -263,7 +339,9 @@ export function pasteText(state: EditorState, text: string): Transaction {
   // Крайние обычные строки продолжают ту, куда вставляют.
   const open = (l: Line) => (l.kind === KIND.text ? 1 : 0)
   const nodes = Fragment.from(lines.map(toNode))
-  return state.tr.replaceSelection(new Slice(nodes, open(lines[0]), open(lines[lines.length - 1]))).scrollIntoView()
+  const tr = state.tr.replaceSelection(new Slice(nodes, open(lines[0]), open(lines[lines.length - 1])))
+  if (tr.doc.lastChild!.type === clip) return openLine(tr, tr.doc.content.size)
+  return tr.scrollIntoView()
 }
 
 export function copyText(slice: Slice): string {
@@ -280,12 +358,13 @@ export function addClip(state: EditorState, l: Line): Transaction {
   const at = $to.after()
   const tr = state.tr
   const node = toNode(l)
-  if (n.type === line && n.content.size === 0) tr.replaceWith($to.before(), at, node)
-  else tr.insert(at, node)
+  const from = n.type === line && n.content.size === 0 ? $to.before() : at
+  tr.replaceWith(from, at, node)
   // Под вставкой всегда есть куда писать дальше.
-  const end = tr.doc.content.size
-  if (tr.doc.lastChild!.type === clip) tr.insert(end, line.create({ id: newId() }))
-  return tr.setSelection(TextSelection.create(tr.doc, tr.doc.content.size - 1)).scrollIntoView()
+  const end = from + node.nodeSize
+  const next = tr.doc.nodeAt(end)
+  if (!next || next.type === clip) return openLine(tr, end)
+  return tr.setSelection(TextSelection.create(tr.doc, end + 1)).scrollIntoView()
 }
 
 /**
@@ -323,7 +402,14 @@ export function createState(lines: Line[], labels: Labels): EditorState {
         Enter: enter,
         'Shift-Enter': enter,
         'Mod-Enter': exitCode,
-        Backspace: chainCommands(backspace, baseKeymap.Backspace),
+        Backspace: chainCommands(backspace, keepClip(-1), baseKeymap.Backspace),
+        'Mod-Backspace': keepClip(-1),
+        'Shift-Backspace': keepClip(-1),
+        Delete: keepClip(1),
+        'Mod-Delete': keepClip(1),
+        ArrowDown: leaveDown('down'),
+        ArrowRight: leaveDown('right'),
+        ArrowUp: leaveUp,
       }),
       keymap(baseKeymap),
       ids,

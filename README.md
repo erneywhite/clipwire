@@ -307,7 +307,8 @@ searches, Enter moves to the editor, Esc goes back.
   with three backticks and Enter. The line with the cursor shows its source text. Ctrl+click opens
   a link (Cmd+click on macOS).
 - **Add to note** in the entry menu, or **From clipboard** under the note, adds copied text. Double
-  click it to paste it into the previous window.
+  click it to paste it into the previous window. The down arrow or a click below it moves to the
+  line under it; Enter at the start of the block adds a line above it.
 - **Detach note** shows the note in a small window that stays on top. It comes back in the same place
   after Clipwire restarts.
 

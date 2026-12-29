@@ -342,6 +342,19 @@ fn entry(state: &AppState, id: &str) -> CmdResult<clipwire_agent::history::Entry
         .ok_or_else(|| tr("Элемента уже нет в истории").into())
 }
 
+/// Вставка в конец заметки. Под ней остаётся пустая строка, как после кнопки
+/// «Из буфера»: иначе писать дальше некуда.
+fn with_entry(mut lines: Vec<Line>, clip: Line) -> anyhow::Result<Vec<Line>> {
+    let blank = |l: &Line| l.kind == kind::TEXT && l.text.is_empty();
+    if lines.last().is_some_and(blank) {
+        lines.insert(lines.len() - 1, clip);
+    } else {
+        lines.push(clip);
+        lines.push(Line::new(kind::TEXT, "")?);
+    }
+    Ok(lines)
+}
+
 /// Добавить запись истории в конец заметки (`note: None` — в новую).
 /// `Ok(false)` — запись помечена «только здесь», а человек об этом ещё не
 /// знает (`confirmed`): заметка ушла бы в группу.
@@ -359,13 +372,15 @@ pub fn note_add_entry(
         return Ok(false);
     }
     match note {
-        None => state.notes.create(vec![line]),
+        None => state
+            .notes
+            .create(with_entry(vec![], line).map_err(save_error)?),
         Some(id) => {
             let id = note_id(&id)?;
             let cur = state.notes.get(&id).ok_or(tr("Этой заметки уже нет"))?;
-            let mut lines = cur.note.lines.clone();
+            let lines = cur.note.lines.clone();
             drop_icon(&mut line, &icon_owners(&lines));
-            lines.push(line);
+            let lines = with_entry(lines, line).map_err(save_error)?;
             state.notes.save(&id, &cur.note.lines, lines)
         }
     }
@@ -681,6 +696,16 @@ mod tests {
                 .iter()
                 .all(|l| l.app.as_ref().unwrap().icon.is_some())
         );
+    }
+
+    #[test]
+    fn added_entry_leaves_room_to_write() {
+        let kinds = |l: &[Line]| l.iter().map(|l| l.kind).collect::<Vec<_>>();
+        let clip = || line(kind::CLIP, "ls", false);
+        let one = with_entry(vec![], clip()).unwrap();
+        assert_eq!(kinds(&one), [kind::CLIP, kind::TEXT]);
+        let two = with_entry(one, clip()).unwrap();
+        assert_eq!(kinds(&two), [kind::CLIP, kind::CLIP, kind::TEXT]);
     }
 
     #[test]

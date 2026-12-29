@@ -101,6 +101,39 @@ assert.deepEqual(brief(run(s, toggleTask)), ['-раз'])
 // «Из буфера» на пустой строке встаёт вместо неё, ниже есть куда писать.
 s = open(ln('a', 'Дела'), ln('b', ''))
 assert.deepEqual(brief(s.apply(addClip(s, ln('c', 'ls', KIND.clip)))), ['-Дела', '#ls', '-'])
+// Посреди заметки курсор остаётся рядом со вставкой.
+s = at(open(ln('a', 'раз'), ln('b', 'два'), ln('c', 'три')), 0, 3)
+s = s.apply(addClip(s, ln('x', 'ls', KIND.clip)))
+assert.deepEqual([brief(s), s.selection.$from.index(0)], [['-раз', '#ls', '-два', '-три'], 2])
+// Блок — единственная или последняя строка: под него и над ним есть выход.
+const only = open(ln('a', 'x\ny', KIND.clip))
+for (const k of ['ArrowDown', 'ArrowRight']) {
+  const n = key(only, k)
+  assert.deepEqual([brief(n), n.selection.$from.index(0)], [['#x\ny', '-'], 1], k)
+  assert.deepEqual(brief(key(n, k)), brief(n), 'вторая строка не заводится')
+}
+assert.deepEqual(brief(key(at(only, 0, 1), 'ArrowRight')), ['#x\ny'])
+for (const k of ['ArrowUp', 'Enter']) {
+  const n = key(at(only, 0, 0), k)
+  assert.deepEqual([brief(n), n.selection.$from.index(0)], [['-', '#x\ny'], 0], k)
+}
+assert.deepEqual(brief(run(only, toggleTask)), ['#x\ny', '.'])
+s = open(ln('a', ''))
+assert.deepEqual(brief(s.apply(pasteText(s, '```\nls\n```'))).slice(-2), ['#ls', '-'])
+// Backspace и Delete на границе не вливают блок в соседа.
+for (const [a, b] of [[KIND.text, KIND.clip], [KIND.clip, KIND.text], [KIND.clip, KIND.clip], [KIND.task, KIND.clip]]) {
+  const two = open(ln('a', 'x\ny'.slice(0, a === KIND.clip ? 3 : 1), a), ln('b', b === KIND.clip ? 'p\nq' : 'p', b))
+  assert.deepEqual(brief(key(at(two, 1, 0), 'Backspace')), brief(two))
+  assert.deepEqual(brief(key(at(two, 0, two.doc.child(0).content.size), 'Delete')), brief(two))
+}
+assert.deepEqual(brief(key(open(ln('a', 'x', KIND.clip), ln('b', '')), 'Backspace')), ['#x'])
+assert.deepEqual(brief(key(at(open(ln('b', ''), ln('a', 'x', KIND.clip)), 1, 0), 'Backspace')), ['#x'])
+// Хвост блока после удаления выделенного — отдельные строки, а не одна с переводами.
+s = open(ln('a', 'раз'), ln('b', 'a\nb\nc', KIND.clip))
+s = s.apply(s.tr.setSelection(TextSelection.create(s.doc, 2, 8)))
+s = s.applyTransaction(s.tr.deleteSelection()).state
+assert.deepEqual(brief(s), ['-рb', '-c'])
+assert.equal(new Set(idsOf(s)).size, 2)
 // Незнакомый вид и метки не теряются.
 const alien = { ...ln('a', 'x', 77, true), ext: 'AAA=' }
 assert.ok(sameLines(toLines(open(alien).doc), [alien]))
