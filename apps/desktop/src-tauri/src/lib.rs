@@ -721,6 +721,19 @@ pub fn resize_to(w: &tauri::WebviewWindow, scale: f64, width: u32, height: u32) 
     };
 }
 
+/// Место и размер сразу. macOS растягивает окно от нижнего края, поэтому там
+/// место ставится последним. На Windows последним размер: при переходе на
+/// монитор с другим масштабом система меняет его сама.
+pub fn place_window(w: &tauri::WebviewWindow, scale: f64, at: (i32, i32), size: (u32, u32)) {
+    if cfg!(target_os = "macos") {
+        resize_to(w, scale, size.0, size.1);
+        move_to(w, scale, at.0, at.1);
+    } else {
+        move_to(w, scale, at.0, at.1);
+        resize_to(w, scale, size.0, size.1);
+    }
+}
+
 /// Включена ли «Скрывать окна при демонстрации экрана».
 fn hide_from_capture(app: &AppHandle) -> bool {
     app.state::<AppState>()

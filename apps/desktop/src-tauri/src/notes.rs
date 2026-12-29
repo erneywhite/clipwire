@@ -17,7 +17,7 @@ use clipwire_core::item::SourceApp;
 use clipwire_core::note::{Due, Line, LineId, MAX_NOTE_BYTES, NoteError, Snooze, kind, line_ext};
 use clipwire_core::{Content, DeviceId, Ext, ExtList, NoteId};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Window};
+use tauri::{AppHandle, Emitter, Manager, Window};
 
 use crate::AppState;
 use crate::commands::{SourceAppDto, parse_id, png_url};
@@ -640,8 +640,8 @@ fn open_window(app: &AppHandle, id: &NoteId, focus: bool) -> CmdResult<()> {
             })
         });
         if let Some(p) = saved {
-            let _ = w.set_position(PhysicalPosition::new(p.x, p.y));
-            let _ = w.set_size(PhysicalSize::new(p.w, p.h));
+            let scale = w.scale_factor().unwrap_or(1.0);
+            crate::place_window(&w, scale, (p.x, p.y), (p.w, p.h));
         } else {
             // У курсора, но целиком на экране.
             let (monitor, cursor) = crate::cursor_monitor(app);
@@ -663,8 +663,7 @@ fn open_window(app: &AppHandle, id: &NoteId, focus: bool) -> CmdResult<()> {
                 };
                 let x = fit(cursor.x, a.position.x, a.size.width, width);
                 let y = fit(cursor.y, a.position.y, a.size.height, height);
-                crate::move_to(&w, m.scale_factor(), x, y);
-                crate::resize_to(&w, m.scale_factor(), width, height);
+                crate::place_window(&w, m.scale_factor(), (x, y), (width, height));
             }
         }
     }
