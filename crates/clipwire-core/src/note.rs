@@ -50,6 +50,36 @@ pub mod line_ext {
     /// Строка — другой вариант соседней сверху: её текст одновременно
     /// поменяли два устройства. Значение — [`super::DeviceId`] автора варианта.
     pub const CONFLICT: u16 = 2;
+    /// Срок пункта: [`super::Due`].
+    pub const DUE: u16 = 3;
+    /// Напоминание отложили до этого момента: `i64`, мс Unix. Срок при этом
+    /// остаётся прежним.
+    pub const SNOOZE: u16 = 4;
+}
+
+/// Повторы ([`Due::repeat`]). Незнакомый повтор срабатывает один раз.
+pub mod repeat {
+    pub const NONE: u16 = 0;
+    pub const DAY: u16 = 1;
+    pub const WEEK: u16 = 2;
+    pub const MONTH: u16 = 3;
+    pub const YEAR: u16 = 4;
+}
+
+/// Срок пункта. Время местное, без пояса: «18:00» значит 18:00 по часам того
+/// устройства, которое напоминает. Поля не добавлять (postcard их не
+/// переживёт), новое — отдельной меткой [`line_ext`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Due {
+    /// Минуты от 1970-01-01 00:00 по местным часам.
+    pub minutes: i64,
+    /// Время задано; иначе только день, а час — из настроек устройства.
+    pub time: bool,
+    /// Повтор, см. [`repeat`].
+    pub repeat: u16,
+    /// Число месяца, с которого начинался повтор: 31-е в феврале становится
+    /// 28-м, а в марте снова 31-м.
+    pub day: u8,
 }
 
 /// Случайный id заметки.
@@ -360,6 +390,10 @@ fn merge_line(
         ..line.clone()
     };
     variant.ext_set(line_ext::CONFLICT, &device);
+    // Напоминание остаётся у одной строки: с двух оно сработало бы дважды.
+    variant
+        .ext
+        .retain(|e| !matches!(e.tag, line_ext::DUE | line_ext::SNOOZE));
     Ok((line, Some(variant)))
 }
 
@@ -554,6 +588,18 @@ mod tests {
         );
         assert_eq!(r.lines[1].ext_get(line_ext::CONFLICT), Some(A));
         assert_ne!(r.lines[0].id, r.lines[1].id);
+        // Срок поменяли там, текст — оба: срок остаётся у одной строки.
+        let due = Due {
+            minutes: 29_700_000,
+            time: true,
+            repeat: repeat::NONE,
+            day: 0,
+        };
+        let mut dated = theirs.clone();
+        dated.lines[0].ext_set(line_ext::DUE, &due);
+        let d = merge(Some(&base), &mine, &dated).unwrap();
+        assert_eq!(d.lines[0].ext_get(line_ext::DUE), Some(due));
+        assert_eq!(d.lines[1].ext_get::<Due>(line_ext::DUE), None);
         // Повторное слияние того же результата новых вариантов не плодит.
         let again = merge(Some(&theirs), &r, &theirs).unwrap();
         assert_eq!(again.lines, r.lines);

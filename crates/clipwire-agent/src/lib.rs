@@ -27,6 +27,7 @@ pub mod pin_files;
 pub mod pins;
 pub mod push_mark;
 pub mod read_budget;
+pub mod reminders;
 pub mod rich_text;
 pub mod secret;
 pub mod service;

@@ -993,6 +993,7 @@ dependencies = [
  "arboard",
  "base64 0.22.1",
  "chacha20poly1305",
+ "chrono",
  "clipboard-win",
  "clipwire-core",
  "clipwire-server",
