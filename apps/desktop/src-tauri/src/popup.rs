@@ -52,7 +52,7 @@ mod linux;
 #[cfg(target_os = "linux")]
 mod portal;
 #[cfg(target_os = "linux")]
-pub use linux::use_xwayland;
+pub use linux::{on_xwayland, use_xwayland};
 #[cfg(target_os = "linux")]
 pub use portal::Portal;
 
