@@ -773,6 +773,8 @@ pub static EN: &[(&str, &str)] = &[
         "Only text can be added to a note for now",
     ),
     ("Этой заметки уже нет", "This note no longer exists"),
+    ("Напоминание", "Reminder"),
+    ("Напоминания: {n}", "Reminders: {n}"),
     (
         "В истории ещё нет скопированного текста",
         "There is no copied text in the history yet",

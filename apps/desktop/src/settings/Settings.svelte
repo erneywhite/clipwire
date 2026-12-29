@@ -620,6 +620,31 @@
     await getCurrentWindow().close()
   }
 
+  let remindSystem = $state(false)
+  api.remindersSystemDefault().then((v) => (remindSystem = v)).catch(() => {})
+
+  /** «9», «9:30», «0930»; непонятное возвращается к прежнему. */
+  function setRemindTime(e: Event & { currentTarget: HTMLInputElement }) {
+    const m = /^(\d{1,2})(?:[:. ]?(\d{2}))?$/.exec(e.currentTarget.value.trim())
+    const [h, min] = [Number(m?.[1] ?? 99), Number(m?.[2] ?? 0)]
+    const v = h < 24 && min < 60 ? `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}` : s!.remind_time
+    e.currentTarget.value = v
+    if (v !== s!.remind_time) void save({ remind_time: v })
+  }
+
+  // macOS: null — ещё не спросили систему.
+  let pasteAllowed = $state<boolean | null>(null)
+  $effect(() => {
+    if (!isMac) return
+    // Доступ выдают в Системных настройках, события об этом нет: спрашивать,
+    // пока раздел открыт.
+    if (section !== 'general') return
+    const ask = () => api.pasteAllowed().then((v) => (pasteAllowed = v)).catch(() => {})
+    void ask()
+    const timer = setInterval(ask, 2000)
+    return () => clearInterval(timer)
+  })
+
   onMount(() => {
     // Свежая страница: несохранённой формы нет (могла остаться от
     // перезагрузки при смене языка).
@@ -777,6 +802,16 @@
               checked={s.paste_into_active}
               onchange={(v) => save({ paste_into_active: v })}
             />
+            {#if isMac && s.paste_into_active && pasteAllowed !== null}
+              <div class="access">
+                {#if pasteAllowed}
+                  <p class="hint">{t('Доступ выдан, вставка работает.')}</p>
+                {:else}
+                  <p role="alert">{t('Вставка пока не работает: macOS не разрешила Clipwire нажимать клавиши. Нажмите «Открыть настройки» и включите его в открывшемся списке.')}</p>
+                  <button onclick={() => api.openAccessibilitySettings().catch((e) => (error = String(e)))}>{t('Открыть настройки')}</button>
+                {/if}
+              </div>
+            {/if}
           {/if}
           <Toggle
             label={t('Вставлять без форматирования')}
@@ -793,6 +828,38 @@
               onchange={(v) => save({ image_as_file: v })}
             />
           {/if}
+        </div>
+
+        <h2>{t('Напоминания')}</h2>
+        <div class="card">
+          <Toggle
+            label={t('Напоминать на этом устройстве')}
+            hint={t('О пунктах заметок, у которых есть дата. Остальные устройства группы напоминают сами.')}
+            checked={s.remind_here}
+            onchange={(v) => save({ remind_here: v })}
+          />
+          {#if s.remind_here}
+            <div class="remind">
+              <span class="text">
+                <span>{t('Показывать')}</span>
+                <span class="hint">{t('Своё окно висит в углу до ответа. Системные уведомления слушаются «Не беспокоить», но быстро уходят, и ответить можно только в заметке.')}</span>
+              </span>
+              <div class="segmented" role="radiogroup" aria-label={t('Показывать')}>
+                {#each [[false, t('Своё окно')], [true, t('Системные')]] as [id, title] (id)}
+                  {@const on = (s.remind_system ?? remindSystem) === id}
+                  <button role="radio" aria-checked={on} class:on onclick={() => save({ remind_system: id as boolean })}>{title}</button>
+                {/each}
+              </div>
+            </div>
+            <Toggle label={t('Звук напоминания')} checked={s.sound_on_remind} onchange={(v) => save({ sound_on_remind: v })} />
+          {/if}
+          <label class="remind">
+            <span class="text">
+              <span>{t('Время для дат без времени')}</span>
+              <span class="hint">{t('«Завтра» сработает в этот час.')}</span>
+            </span>
+            <input class="time" value={s.remind_time} onchange={setRemindTime} inputmode="numeric" maxlength="5" />
+          </label>
         </div>
 
         <h2>{t('Хранить историю')}</h2>
@@ -1632,6 +1699,42 @@
     margin-top: var(--space-3);
   }
   .buttons,
+  .remind {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-4);
+    padding: 11px 0;
+  }
+  .remind .text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .remind .segmented {
+    flex: none;
+  }
+  .remind input.time:not([type='range']):not([type='checkbox']) {
+    flex: none;
+    width: 72px;
+    text-align: center;
+    font-family: var(--font-mono);
+  }
+  .access {
+    display: flex;
+    gap: var(--space-3);
+    align-items: center;
+    padding: 11px 0;
+    font-size: var(--text-s);
+  }
+  .access p {
+    margin: 0;
+    flex: 1;
+  }
+  .access button {
+    flex: none;
+  }
   .confirm {
     display: flex;
     flex-wrap: wrap;

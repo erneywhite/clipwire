@@ -9,6 +9,8 @@ import Preview from './settings/Preview.svelte'
 import Editor from './editor/Editor.svelte'
 import Consent from './consent/Consent.svelte'
 import Sticky from './notes/Sticky.svelte'
+import Reminder from './notes/Reminder.svelte'
+import { setDayTime } from './notes/due'
 import './styles/base.css'
 
 // Это приложение, а не браузер: своё контекстное меню только в полях ввода,
@@ -43,19 +45,22 @@ document.addEventListener(
 // компонентов. Сменили язык в настройках — окно перезагружается.
 let language: AppSettings['language'] = 'system'
 try {
-  language = (await api.settings()).language ?? 'system'
+  const s = await api.settings()
+  language = s.language ?? 'system'
+  setDayTime(s.remind_time)
 } catch {
   // Настройки не прочитались — окно всё равно должно открыться.
 }
 setLang(resolveLang(language, navigator.language))
 listen<AppSettings>('clipwire://settings-changed', (e) => {
+  setDayTime(e.payload.remind_time)
   if ((e.payload.language ?? 'system') !== language) location.reload()
 })
 
 // Одна сборка фронтенда на все окна: что рисовать, решает метка окна.
 const label = getCurrentWindow().label
 const target = document.getElementById('app')!
-const view = label.startsWith('note-') ? Sticky : ({ popup: Popup, preview: Preview, editor: Editor, consent: Consent }[label] ?? Settings)
+const view = label.startsWith('note-') ? Sticky : ({ popup: Popup, preview: Preview, editor: Editor, consent: Consent, reminder: Reminder }[label] ?? Settings)
 const app = mount(view, { target })
 
 export default app
