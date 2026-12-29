@@ -1424,6 +1424,84 @@ kbd.down {
   max-width: 44rem;
 }
 
+/* даты и напоминания */
+.due-grid {
+  margin-top: var(--space-8);
+}
+.due-grid + .notes-limit {
+  margin-top: var(--space-7);
+}
+.due-h {
+  font-size: var(--text-xl);
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+}
+.due-stage {
+  display: grid;
+  gap: 50px;
+  padding-top: 26px;
+  min-width: 0;
+}
+/* Напоминание встаёт справа внизу, как в углу экрана. */
+.due-win {
+  justify-self: end;
+  width: min(340px, 100%);
+}
+.due {
+  font: var(--text-xs) / 18px var(--font-mono);
+  color: var(--c-wire);
+  white-space: nowrap;
+}
+.task.done .due {
+  color: var(--c-muted);
+}
+.due-word.on,
+html:not(.js) .due-word {
+  text-decoration: underline;
+  text-decoration-color: var(--c-wire);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.due-hint {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  margin: 2px 0 0 26px;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-s);
+  background: var(--c-page);
+}
+.due-hint kbd {
+  padding: 0 6px;
+}
+.due-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.due-top .ic {
+  width: 16px;
+  height: 16px;
+  color: var(--c-muted);
+}
+.due-what {
+  display: block;
+  margin-top: var(--space-1);
+  font-size: var(--text-l);
+  font-weight: 500;
+  line-height: 1.35;
+}
+.due-from {
+  font-size: var(--text-s);
+  color: var(--c-muted);
+}
+.due-win .note-acts {
+  margin-top: var(--space-4);
+}
+
 /* ── Шифрование ── */
 .crypt {
   margin-top: var(--space-7);
