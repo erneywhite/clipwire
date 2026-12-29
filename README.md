@@ -30,7 +30,8 @@ and everything is end-to-end encrypted: the server only ever sees ciphertext, an
 lives on your devices.
 
 The server is a single Docker container. The client keeps a searchable, encrypted history and
-a small paste window that opens next to the mouse cursor. Without a server the client still
+a small paste window that opens next to the mouse cursor, with notes and to-do lists shared by
+your devices. Without a server the client still
 works as a local clipboard history on one computer, and you can connect a server later.
 
 There are clients for Windows, macOS (13 Ventura or newer, Apple Silicon and Intel) and Linux
@@ -915,7 +916,7 @@ everything works through the relay, only slightly slower.
 GitHub Actions builds the image: `ghcr.io/erneywhite/clipwire-server:latest` (the latest `main`)
 and `:X.Y.Z` for releases. The image is rebuilt every Monday so base-image updates reach the
 server even without new commits. `latest` follows `main`, so for a server you rely on, pin the
-version number: `ghcr.io/erneywhite/clipwire-server:0.12.0`.
+version number: `ghcr.io/erneywhite/clipwire-server:0.13.0`.
 
 **Through a Docker control panel or plain `docker compose`:**
 
