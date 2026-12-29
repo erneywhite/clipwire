@@ -24,6 +24,8 @@ data-encoding = "2.11.1"
 getrandom = "0.4"
 # Мост MCP (`clipwire-desktop --mcp`): официальный SDK, сервер на stdio.
 rmcp = { version = "3.11.0", default-features = false, features = ["server", "macros", "base64", "transport-io"] }
+# Метки строк заметок для редактора (`notes.rs`).
+postcard = { version = "1.1.3", features = ["use-std"] }
 # HTTP для карточек ссылок. Те же версии, что уже тянут iroh и автообновление;
 # криптопровайдер ring ставится на старте (aws-lc не нужен).
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }

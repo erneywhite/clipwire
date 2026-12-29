@@ -30,7 +30,8 @@ and everything is end-to-end encrypted: the server only ever sees ciphertext, an
 lives on your devices.
 
 The server is a single Docker container. The client keeps a searchable, encrypted history and
-a small paste window that opens next to the mouse cursor. Without a server the client still
+a small paste window that opens next to the mouse cursor, with notes and to-do lists shared by
+your devices. Without a server the client still
 works as a local clipboard history on one computer, and you can connect a server later.
 
 There are clients for Windows, macOS (13 Ventura or newer, Apple Silicon and Intel) and Linux
@@ -42,6 +43,7 @@ Found a bug or have an idea? Tell about it in [Issues](https://github.com/erneyw
 
 - [Getting started](#getting-started)
 - [Paste window](#paste-window)
+- [Notes](#notes)
 - [Exclusions](#exclusions)
 - [What gets synced](#what-gets-synced)
 - [Image editor](#image-editor)
@@ -156,8 +158,9 @@ On macOS use Cmd instead of Ctrl in the shortcuts below.
 | Ctrl+R | add or edit the note of a pinned entry (Enter saves, Esc cancels) |
 | Ctrl+E | edit an image |
 | Delete (⌘⌫ on macOS) with an empty search, Shift+Delete, the bin icon in a row | delete from history; on a pinned entry, first a choice of what to do |
-| Right click, Menu key, Shift+F10 | entry menu: paste, preview, edit, pin, note, delete |
-| Tab | switch between History and Pinned |
+| Right click, Menu key, Shift+F10 | entry menu: paste, preview, edit, add to a note, pin, pin note, delete |
+| Tab | History, then Pinned, then Notes |
+| Ctrl+N | new note |
 | Alt+Left, Alt+Right, the icons next to the tabs | filter: text, links, images, files |
 | Typing | search |
 
@@ -288,6 +291,35 @@ portal (the desktop may ask to confirm once). On Sway, which has none of these, 
 **Empty windows.** In some virtual machines (VirtualBox, VMware) and on some NVIDIA drivers
 WebKitGTK draws a window without content. Clipwire turns off its DMA-BUF renderer at start to
 avoid that; set `WEBKIT_DISABLE_DMABUF_RENDERER=0` to keep it on.
+
+## Notes
+
+The third tab of the paste window: a list on the left, an editor on the right. Notes are the same
+on every device in the group and also work offline and without a group. Leaving the group does not
+delete them.
+
+Ctrl+N opens a new note. Under **Keys** you can set a system-wide shortcut that does the same from
+any program (on Wayland, bind the command `clipwire --note` in your system). Typing in the list
+searches, Enter moves to the editor, Esc goes back.
+
+- `[]` and a space at the start of a line, or the **Task** button, make a task with a checkbox.
+  Enter continues the list, an empty task ends it.
+- Light Markdown works: `` `code` ``, `**bold**` (Ctrl+B), `[link](https://…)`. A code block starts
+  with three backticks and Enter. The line with the cursor shows its source text. Ctrl+click opens
+  a link (Cmd+click on macOS).
+- **Add to note** in the entry menu, or **From clipboard** under the note, adds copied text. Double
+  click it to paste it into the previous window. The down arrow or a click below it moves to the
+  line under it; Enter at the start of the block adds a line above it.
+- **Detach note** shows the note in a small window that stays on top. It comes back in the same place
+  after Clipwire restarts.
+
+If two devices change the same note while offline, the changes are merged line by line. When both
+changed the same line, both versions stay, the second one marked with its device.
+
+Notes are encrypted with the group key; the server sees only how many there are, their size and
+when they change. A note can be up to 256 KB. Syncing needs a server with protocol `clipwire/14`;
+with an older one notes stay on the device. There are no images, files or reminders yet. AI tools
+cannot see notes.
 
 ## Exclusions
 
@@ -622,7 +654,7 @@ Settings open from the tray icon menu (the menu bar on macOS). Tabs:
   or `aplay`); automatic updates; language (English, Русский or as in the system); appearance:
   three themes (Graphite, Paper, Signal), each in light and dark, or follow the system; paste:
   **Paste straight into the active window**, **Paste without formatting** and, on Windows,
-  **Paste clipboard images into File Explorer as files**; history retention, from a day to forever (pinned entries are kept forever).
+  **Paste clipboard images into File Explorer as files**; history retention, from a day to forever (pinned entries are kept forever; if a shorter period would delete anything, Clipwire asks first).
 - **Sync:** the group (create, join, leave) and its fingerprint; **New invite code**: after the
   access token is changed, a device enters a new invite code to the same group without leaving it
   (the field opens by itself when the server refuses the old code; an invite to another group is
@@ -884,7 +916,7 @@ everything works through the relay, only slightly slower.
 GitHub Actions builds the image: `ghcr.io/erneywhite/clipwire-server:latest` (the latest `main`)
 and `:X.Y.Z` for releases. The image is rebuilt every Monday so base-image updates reach the
 server even without new commits. `latest` follows `main`, so for a server you rely on, pin the
-version number: `ghcr.io/erneywhite/clipwire-server:0.12.0`.
+version number: `ghcr.io/erneywhite/clipwire-server:0.13.0`.
 
 **Through a Docker control panel or plain `docker compose`:**
 
@@ -1050,6 +1082,9 @@ app without restarting the container.
 | `CLIPWIRE_PIN_BYTES`\* | `2147483648` | space for a group's pins (2 GiB): encrypted pinned entries, the records of removed pins and the files of pinned entries. Every record (removed ones too) also costs 192 bytes and every file in a pin's list 224 bytes, the size of the database rows, even if the file is not on the server yet. Those files don't count toward `CLIPWIRE_BLOB_QUOTA`. A file uploaded for a pin is deleted right after the pin is removed; a file that was ordinary before pinning counts toward `CLIPWIRE_BLOB_QUOTA` again |
 | `CLIPWIRE_PIN_RECORDS`\* | `20000` | how many pin records one group can keep, removed pins included; a new pin over the limit is refused |
 | `CLIPWIRE_PIN_TOTAL_BYTES`\* | `4294967296` | space for the pin records of all groups together (4 GiB), without files: those count toward `CLIPWIRE_BLOB_TOTAL_QUOTA` |
+| `CLIPWIRE_NOTE_MAX` | `10000` | how many notes one group can keep on the server, recently deleted ones included |
+| `CLIPWIRE_NOTE_BYTES` | `67108864` | space for a group's encrypted notes (64 MiB); every note also costs 192 bytes, the size of its database row |
+| `CLIPWIRE_NOTE_TOTAL_BYTES` | `1073741824` | space for the notes of all groups together (1 GiB) |
 | `CLIPWIRE_RELAY_RATE` | `16777216` | how fast the relay reads from one client, bytes per second (16 MiB/s); `0` means no limit. It also applies to the server's own relay connection, so everything the server sends through the relay is capped at this rate; direct UDP connections are not affected |
 | `CLIPWIRE_RELAY_GUESTS` | `32` | how many relay connections devices the server does not know as group members may hold at once: new devices before they join and devices removed by a key change. Members always get through |
 

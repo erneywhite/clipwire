@@ -1,0 +1,442 @@
+// Документ редактора заметок (ProseMirror) и правки в нём. Каждая строка
+// заметки — узел верхнего уровня со своим id: по ним сливаются правки с
+// разных устройств. Разметка в документ не попадает, её рисуют декорации.
+import { baseKeymap, chainCommands, exitCode, newlineInCode } from 'prosemirror-commands'
+import { history, redo, undo } from 'prosemirror-history'
+import { keymap } from 'prosemirror-keymap'
+import { Fragment, Schema, Slice, type Node } from 'prosemirror-model'
+import {
+  EditorState,
+  Plugin,
+  PluginKey,
+  TextSelection,
+  type Command,
+  type Transaction,
+} from 'prosemirror-state'
+import { Decoration, DecorationSet } from 'prosemirror-view'
+import { KIND, newId, newLine, type Line } from './lines.ts'
+import { inline, parse, serialize } from './md.ts'
+
+const attrs = { id: { default: '' }, ext: { default: '' }, conflict: { default: null }, done: { default: false } }
+
+export const schema = new Schema({
+  nodes: {
+    doc: { content: 'block+' },
+    line: {
+      group: 'block',
+      content: 'text*',
+      // Вид хранится: незнакомый (из новой версии) показывается текстом и
+      // возвращается каким был.
+      attrs: { ...attrs, kind: { default: KIND.text } },
+      parseDOM: [{ tag: 'p' }, { tag: 'li' }, { tag: 'div' }],
+      toDOM: () => ['p', 0],
+    },
+    task: { group: 'block', content: 'text*', attrs, toDOM: () => ['p', 0] },
+    clip: {
+      group: 'block',
+      content: 'text*',
+      code: true,
+      defining: true,
+      attrs: { ...attrs, app: { default: null } },
+      parseDOM: [{ tag: 'pre', preserveWhitespace: 'full' }],
+      toDOM: () => ['pre', 0],
+    },
+    text: {},
+  },
+})
+
+const { line, task, clip } = schema.nodes
+
+function toNode(l: Line): Node {
+  const text = l.text ? schema.text(l.text) : null
+  const a = { id: l.id, ext: l.ext, conflict: l.conflict, done: l.done }
+  if (l.kind === KIND.task) return task.create(a, text)
+  if (l.kind === KIND.clip) return clip.create({ ...a, app: l.app }, text)
+  return line.create({ ...a, kind: l.kind }, text)
+}
+
+export function toDoc(lines: Line[]): Node {
+  return schema.node('doc', null, (lines.length ? lines : [newLine(KIND.text, '')]).map(toNode))
+}
+
+function toLine(n: Node): Line {
+  const { id, ext, conflict, done } = n.attrs
+  const kind = n.type === task ? KIND.task : n.type === clip ? KIND.clip : n.attrs.kind
+  return { id, kind, text: n.textContent, done, ext, app: n.attrs.app ?? null, conflict }
+}
+
+export function toLines(doc: Node): Line[] {
+  const out: Line[] = []
+  doc.forEach((n) => out.push(toLine(n)))
+  return out
+}
+
+/**
+ * У каждой строки свой id: вставка и перетаскивание могут его повторить.
+ * Перевод строки бывает только внутри блока: остаток блока, попавший в
+ * обычную строку, расходится по строкам заметки.
+ */
+const ids = new Plugin({
+  appendTransaction(trs, _old, state) {
+    if (!trs.some((t) => t.docChanged)) return null
+    const seen = new Set<string>()
+    const tr = state.tr
+    state.doc.forEach((n, pos) => {
+      const id: string = n.attrs.id
+      if (id && !seen.has(id)) {
+        seen.add(id)
+        return
+      }
+      const kind = n.type === line ? { kind: KIND.text } : {}
+      tr.setNodeMarkup(pos, null, { ...n.attrs, ...kind, id: newId(), ext: '', conflict: null })
+    })
+    if (!trs.some((t) => t.getMeta('remote'))) {
+      const breaks: [number, Node][] = []
+      state.doc.forEach((n, pos) => {
+        // Незнакомый вид (из новой версии) может быть и многострочным.
+        if (n.type === clip || (n.type === line && n.attrs.kind !== KIND.text)) return
+        const text = n.textContent
+        for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) breaks.push([pos + 1 + i, n])
+      })
+      // С конца: места перед разрезом не сдвигаются.
+      for (const [pos, n] of breaks.reverse()) {
+        tr.delete(pos, pos + 1).split(pos, 1, [{ type: n.type, attrs: { id: newId() } }])
+      }
+    }
+    return tr.docChanged ? tr : null
+  },
+})
+
+/** Разметка в строках. Строка с курсором показывается исходным текстом. */
+export const markup = new PluginKey<boolean>('markup')
+
+export interface Labels {
+  link: string
+  conflict: (device: string) => string
+  clear: string
+}
+
+function decorate(state: EditorState, labels: Labels): DecorationSet {
+  const focused = markup.getState(state)
+  const { from, to } = state.selection
+  const out: Decoration[] = []
+  state.doc.forEach((n, pos) => {
+    const end = pos + n.nodeSize
+    if (n.attrs.conflict !== null) {
+      const note = () => {
+        const b = document.createElement('button')
+        b.className = 'clash'
+        b.type = 'button'
+        b.contentEditable = 'false'
+        b.dataset.pos = String(pos)
+        b.title = labels.clear
+        b.textContent = labels.conflict(n.attrs.conflict)
+        return b
+      }
+      out.push(Decoration.widget(end, note, { side: -1, key: `clash-${n.attrs.id}-${pos}` }))
+    }
+    if (n.type === clip) return
+    const active = focused && from < end && to > pos
+    for (const t of inline(n.textContent)) {
+      const at = pos + 1
+      const link = t.kind === 'link' ? { title: `${t.href}\n${labels.link}` } : {}
+      out.push(Decoration.inline(at + t.from, at + t.to, { class: `md-${t.kind}`, ...link }))
+      for (const [a, b] of t.marks) {
+        out.push(Decoration.inline(at + a, at + b, { class: active ? 'md-mark' : 'md-mark md-off' }))
+      }
+    }
+  })
+  return DecorationSet.create(state.doc, out)
+}
+
+function markupPlugin(labels: Labels) {
+  return new Plugin<boolean>({
+    key: markup,
+    state: { init: () => false, apply: (tr, v) => tr.getMeta(markup) ?? v },
+    props: {
+      decorations: (s) => decorate(s, labels),
+      handleDOMEvents: {
+        focus: (v) => void v.dispatch(v.state.tr.setMeta(markup, true)),
+        blur: (v) => void v.dispatch(v.state.tr.setMeta(markup, false)),
+      },
+    },
+  })
+}
+
+/** Сменить вид строки, в которой курсор; id и метки остаются. */
+function turn(tr: Transaction, pos: number, to: typeof line, extra: object = {}): Transaction {
+  const n = tr.doc.nodeAt(pos)!
+  const kind = to === line ? { kind: KIND.text } : {}
+  const { id, ext, conflict } = n.attrs
+  return tr.setNodeMarkup(pos, to, { id, ext, conflict, done: false, ...kind, ...extra })
+}
+
+/** Место после строки с концом выделения; у «выделить всё» — конец заметки. */
+function after({ doc, selection: { $to } }: EditorState): number {
+  return $to.depth ? $to.after() : doc.content.size
+}
+
+/** Новая пустая строка на месте `pos`, курсор в ней. */
+function openLine(tr: Transaction, pos: number, type: typeof line = line): Transaction {
+  tr.insert(pos, type.create({ id: newId() }))
+  return tr.setSelection(TextSelection.create(tr.doc, pos + 1)).scrollIntoView()
+}
+
+/** Под последним блоком нет строки, куда встать курсору: завести её. */
+export const lineBelow: Command = (state, dispatch) => {
+  if (state.doc.lastChild!.type !== clip) return false
+  dispatch?.(openLine(state.tr, state.doc.content.size))
+  return true
+}
+
+/** Стрелка вниз или вправо с конца последнего блока. */
+const leaveDown =
+  (dir: 'down' | 'right'): Command =>
+  (state, dispatch, view) => {
+    const { $from, empty } = state.selection
+    if (!empty || $from.after() !== state.doc.content.size || $from.parent.type !== clip) return false
+    const edge = dir === 'down' ? view?.endOfTextblock('down') : $from.parentOffset === $from.parent.content.size
+    return edge ? lineBelow(state, dispatch) : false
+  }
+
+/** Стрелка вверх из блока в самом начале заметки. */
+const leaveUp: Command = (state, dispatch, view) => {
+  const { $from, empty } = state.selection
+  if (!empty || $from.before() !== 0 || $from.parent.type !== clip || !view?.endOfTextblock('up')) return false
+  dispatch?.(openLine(state.tr, 0))
+  return true
+}
+
+/**
+ * Backspace в начале и Delete в конце не склеивают блок с соседом: пустой
+ * сосед убирается, к непустому переходит курсор.
+ */
+const keepClip =
+  (dir: -1 | 1): Command =>
+  (state, dispatch) => {
+    const { $from, empty } = state.selection
+    const n = $from.parent
+    if (!empty || $from.parentOffset !== (dir < 0 ? 0 : n.content.size)) return false
+    const edge = dir < 0 ? $from.before() : $from.after()
+    const near = dir < 0 ? state.doc.resolve(edge).nodeBefore : state.doc.resolve(edge).nodeAfter
+    if (!near || (n.type !== clip && near.type !== clip)) return false
+    const tr = state.tr
+    if (near.content.size === 0) tr.delete(Math.min(edge, edge + dir * near.nodeSize), Math.max(edge, edge + dir * near.nodeSize))
+    else {
+      tr.setSelection(TextSelection.create(tr.doc, edge + dir))
+      if (n.content.size === 0) tr.delete($from.before(), $from.after())
+    }
+    dispatch?.(tr.scrollIntoView())
+    return true
+  }
+
+/** Кнопка «Пункт»: выделенные строки становятся пунктами или обратно. */
+export const toggleTask: Command = (state, dispatch) => {
+  const { from, to } = state.selection
+  const found: [number, Node][] = []
+  state.doc.nodesBetween(from, to, (n, pos) => {
+    if (n.type === line || n.type === task) found.push([pos, n])
+    return false
+  })
+  if (!found.length) {
+    // Курсор в блоке: сам он пунктом не станет, пункт встаёт под ним.
+    dispatch?.(openLine(state.tr, after(state), task))
+    return true
+  }
+  const next = found.every(([, n]) => n.type === task) ? line : task
+  const tr = state.tr
+  for (const [pos, n] of found) if (n.type !== next) turn(tr, pos, next)
+  dispatch?.(tr)
+  return true
+}
+
+const enter: Command = (state, dispatch) => {
+  const { $from, $to } = state.selection
+  const n = $from.parent
+  if (n.type === clip) {
+    if (state.selection.empty && $from.parentOffset === 0 && n.content.size > 0) {
+      dispatch?.(openLine(state.tr, $from.before()))
+      return true
+    }
+    // Две пустые строки подряд в конце заканчивают блок.
+    const end = $from.parentOffset === n.content.size && state.selection.empty
+    if (!end || !n.textContent.endsWith('\n\n')) return newlineInCode(state, dispatch)
+    const tr = state.tr.delete($from.pos - 2, $from.pos)
+    dispatch?.(openLine(tr, tr.mapping.map($from.after())))
+    return true
+  }
+  if (!$from.depth) {
+    // Выделено всё: Enter, как в любом редакторе, оставляет пустую строку.
+    const tr = state.tr.replaceWith(0, state.doc.content.size, line.create({ id: newId() }))
+    dispatch?.(tr.setSelection(TextSelection.create(tr.doc, 1)))
+    return true
+  }
+  const start = $from.before()
+  if (state.selection.empty && /^`{3,}[^`]*$/.test(n.textContent)) {
+    const tr = state.tr.delete($from.start(), $from.end())
+    dispatch?.(turn(tr, start, clip).scrollIntoView())
+    return true
+  }
+  if (n.type === task && n.content.size === 0) {
+    dispatch?.(turn(state.tr, start, line))
+    return true
+  }
+  if (!$from.sameParent($to)) return false
+  const type = n.type
+  const fresh = { id: newId() }
+  const tr = state.tr.deleteSelection()
+  if ($from.parentOffset === 0 && tr.doc.nodeAt(start)!.content.size > 0) {
+    // Курсор в начале: новая строка встаёт сверху, а текст остаётся со
+    // своим id и галкой.
+    tr.insert(start, type.create(fresh))
+  } else {
+    tr.split($from.pos, 1, [{ type, attrs: fresh }])
+  }
+  dispatch?.(tr.scrollIntoView())
+  return true
+}
+
+/** Backspace в начале пункта или пустого блока делает его обычной строкой. */
+const backspace: Command = (state, dispatch) => {
+  const { $from, empty } = state.selection
+  const n = $from.parent
+  if (!empty || $from.parentOffset > 0) return false
+  if (n.type !== task && !(n.type === clip && n.content.size === 0)) return false
+  dispatch?.(turn(state.tr, $from.before(), line))
+  return true
+}
+
+/** Ctrl+B: обернуть выделенное в ** или снять. */
+const bold: Command = (state, dispatch) => {
+  const { $from, $to, from, to, empty } = state.selection
+  if (empty || !$from.depth || !$from.sameParent($to) || $from.parent.type === clip) return false
+  const text = $from.parent.textContent
+  const [a, b] = [$from.parentOffset, $to.parentOffset]
+  const tr = state.tr
+  if (text.slice(a - 2, a) === '**' && text.slice(b, b + 2) === '**') {
+    tr.delete(to, to + 2).delete(from - 2, from)
+  } else {
+    tr.insertText('**', to).insertText('**', from)
+    tr.setSelection(TextSelection.create(tr.doc, from + 2, to + 2))
+  }
+  dispatch?.(tr)
+  return true
+}
+
+const BOX = /^(?:[-*] )?\[([ xX]?)\] /
+
+/** «[]», «[ ]» или «- [x]» и пробел в начале строки делают пункт. */
+export function typeBox(state: EditorState, text: string): Transaction | null {
+  const { $from, empty } = state.selection
+  if (!empty || $from.parent.type !== line) return null
+  // Текст приходит и по букве, и куском (автозамена, экранная клавиатура).
+  const before = $from.parent.textContent.slice(0, $from.parentOffset)
+  const m = BOX.exec(before + text)
+  if (!m || BOX.test(before)) return null
+  const rest = (before + text).slice(m[0].length)
+  const tr = state.tr.insertText(rest, $from.start(), $from.pos)
+  return turn(tr, $from.before(), task, { done: /x/i.test(m[1]) })
+}
+
+/** Вставка текста: внутри блока как есть, иначе строками заметки. */
+export function pasteText(state: EditorState, text: string): Transaction {
+  const lines = parse(text)
+  const { $from, $to } = state.selection
+  if ($from.sameParent($to) && $from.parent.type === clip) {
+    return state.tr.insertText(text.replace(/\r\n?/g, '\n')).scrollIntoView()
+  }
+  if (lines.length === 1 && lines[0].kind === KIND.text) {
+    return state.tr.insertText(lines[0].text).scrollIntoView()
+  }
+  // Крайние обычные строки продолжают ту, куда вставляют.
+  const open = (l: Line) => (l.kind === KIND.text ? 1 : 0)
+  const nodes = Fragment.from(lines.map(toNode))
+  const tr = state.tr.replaceSelection(new Slice(nodes, open(lines[0]), open(lines[lines.length - 1])))
+  const { $from: cur } = tr.selection
+  const end = tr.doc.content.size
+  if (cur.parent.type === clip && cur.after() === end) return openLine(tr, end)
+  return tr.scrollIntoView()
+}
+
+export function copyText(slice: Slice): string {
+  const out: Line[] = []
+  slice.content.forEach((n) => out.push(toLine(n)))
+  // Кусок одной строки копируется без значков пункта и блока.
+  return out.length === 1 && slice.openStart > 0 ? out[0].text : serialize(out)
+}
+
+/** Вставка из буфера после строки с курсором, а пустую строку — вместо неё. */
+export function addClip(state: EditorState, l: Line): Transaction {
+  const { $to } = state.selection
+  const n = $to.parent
+  const at = after(state)
+  const tr = state.tr
+  const node = toNode(l)
+  const from = n.type === line && n.content.size === 0 ? $to.before() : at
+  tr.replaceWith(from, at, node)
+  // Под вставкой всегда есть куда писать дальше.
+  const end = from + node.nodeSize
+  const next = tr.doc.nodeAt(end)
+  if (!next || next.type === clip) return openLine(tr, end)
+  return tr.setSelection(TextSelection.create(tr.doc, end + 1)).scrollIntoView()
+}
+
+/**
+ * Показать версию с другого устройства. Меняется только отличающийся кусок:
+ * курсор и отмена своих правок остаются на месте.
+ */
+export function replaceDoc(state: EditorState, lines: Line[]): Transaction | null {
+  const next = toDoc(lines).content
+  const cur = state.doc.content
+  const start = cur.findDiffStart(next)
+  if (start === null) return null
+  let { a, b } = cur.findDiffEnd(next)!
+  // Одинаковые куски с двух сторон могли перекрыться («aa» → «aaa»).
+  const over = start - Math.min(a, b)
+  if (over > 0) {
+    a += over
+    b += over
+  }
+  const doc = toDoc(lines)
+  return state.tr.replace(start, a, doc.slice(start, b)).setMeta('addToHistory', false)
+}
+
+export function createState(lines: Line[], labels: Labels): EditorState {
+  const doc = toDoc(lines)
+  return EditorState.create({
+    doc,
+    selection: TextSelection.atEnd(doc),
+    plugins: [
+      history(),
+      keymap({
+        'Mod-z': undo,
+        'Mod-y': redo,
+        'Shift-Mod-z': redo,
+        'Mod-b': bold,
+        Enter: enter,
+        'Shift-Enter': enter,
+        'Mod-Enter': exitCode,
+        Backspace: chainCommands(backspace, keepClip(-1), baseKeymap.Backspace),
+        'Mod-Backspace': keepClip(-1),
+        'Shift-Backspace': keepClip(-1),
+        Delete: keepClip(1),
+        'Mod-Delete': keepClip(1),
+        // То же удаление другими клавишами macOS (macBaseKeymap).
+        'Alt-Backspace': keepClip(-1),
+        'Alt-Delete': keepClip(1),
+        'Alt-d': keepClip(1),
+        ...(baseKeymap['Ctrl-h'] && {
+          'Ctrl-h': keepClip(-1),
+          'Ctrl-d': keepClip(1),
+          'Ctrl-Alt-Backspace': keepClip(1),
+        }),
+        ArrowDown: leaveDown('down'),
+        ArrowRight: leaveDown('right'),
+        ArrowUp: leaveUp,
+      }),
+      keymap(baseKeymap),
+      ids,
+      markupPlugin(labels),
+    ],
+  })
+}

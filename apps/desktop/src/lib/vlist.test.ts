@@ -1,7 +1,7 @@
 // Проверка расчёта виртуальной прокрутки. Запуск: node src/lib/vlist.test.ts
 // (Node 23.6+ сам убирает типы), как transfer.test.ts.
 // shortcut: тесты без фреймворка и вне npm run, переделать при появлении vitest.
-const { anchored, anchoredById, disjoint, keptInDom, DEFAULT_HEIGHT, HeightCache, offsets, reloadCount, rowAt, rowsLeft, scrollFor, visibleRange } = (await import(
+const { anchored, anchoredById, disjoint, keptInDom, DEFAULT_HEIGHT, HeightCache, offsets, reloadCount, rowAt, rowsLeft, scrollFor, selectedAfter, visibleRange } = (await import(
   './vlist' + '.ts'
 )) as typeof import('./vlist')
 
@@ -155,5 +155,11 @@ check(disjoint({ start: 0, end: 12 }, { start: 139, end: 150 }), 'по круг�
 check(disjoint({ start: 139, end: 150 }, { start: 0, end: 12 }), 'по кругу с последней на первую — прежних строк нет')
 check(disjoint({ start: 0, end: 10 }, { start: 10, end: 20 }), 'отрезки встык — общих строк нет')
 check(disjoint({ start: 0, end: 0 }, { start: 0, end: 10 }), 'из пустого списка — прыжок')
+
+// Выбор держится за запись, а не за номер строки.
+check(selectedAfter(['a', 'b', 'c'], ['new', 'a', 'b', 'c'], 1) === 2, 'сверху пришла новая — выбрана та же запись')
+check(selectedAfter(['a', 'b', 'c'], ['a', 'c'], 1) === 1, 'выбранную удалили — прежнее место')
+check(selectedAfter(['a', 'b'], ['a'], 1) === 0, 'удалили последнюю — выбрана новая последняя')
+check(selectedAfter(['a'], [], 0) === 0 && selectedAfter([], ['a'], 0) === 0, 'пустой список')
 
 console.log('vlist: всё прошло')

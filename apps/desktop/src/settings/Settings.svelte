@@ -22,6 +22,7 @@
   import Rules from './Rules.svelte'
   import Server from './Server.svelte'
   import AiTools from './AiTools.svelte'
+  import { saveQueue } from '../lib/saveQueue'
   import { creationKind, tokenRefused } from '../lib/server'
 
   type Section = 'general' | 'sync' | 'exclusions' | 'ai' | 'server' | 'privacy' | 'keys' | 'about'
@@ -78,7 +79,8 @@
   let cacheBusy = $state(false)
 
   // Клавиши
-  let recording = $state(false)
+  // Какое сочетание сейчас записывают.
+  let recording = $state<'popup_hotkey' | 'note_hotkey' | null>(null)
 
   // Обновления
   let update = $state<Update | null>(null)
@@ -233,18 +235,52 @@
     setTimeout(() => (notice === msg ? (notice = '') : null), 2500)
   }
 
-  async function save(patch: Partial<Settings>) {
-    if (!s) return
-    const next = { ...s, ...patch }
-    try {
-      await api.saveSettings(next)
+  const saves = saveQueue<Settings>({
+    write: api.saveSettings,
+    read: api.settings,
+    show(next) {
       s = next
-      error = ''
       applyTheme(next.theme, next.mode)
+    },
+  })
+
+  async function save(patch: Partial<Settings>) {
+    try {
+      await saves.save(patch)
+      error = ''
     } catch (e) {
       error = String(e)
-      s = await api.settings()
     }
+  }
+
+  // Срок короче прежнего ждёт согласия: удалённое чисткой не вернуть.
+  let shorter = $state<{ id: Retention; n: number } | null>(null)
+
+  async function setRetention(id: Retention) {
+    shorter = null
+    const at = (r?: Retention) => retentions.findIndex((x) => x.id === r)
+    if (at(id) < at(s?.retention)) {
+      try {
+        const n = await api.historyExpired(id)
+        if (n > 0) {
+          shorter = { id, n }
+          return
+        }
+      } catch (e) {
+        error = String(e)
+        slider!.value = String(at(s?.retention))
+        return
+      }
+    }
+    await save({ retention: id })
+  }
+
+  let slider: HTMLInputElement | undefined = $state()
+
+  function keepRetention() {
+    shorter = null
+    // Ползунок человек сдвинул сам, Svelte прежнее значение не вернёт.
+    slider!.value = String(retentions.findIndex((r) => r.id === s?.retention))
   }
 
   /** Порог загрузки: целое число мегабайт, не меньше 0. Мусор в поле — вернуть прежнее. */
@@ -422,13 +458,14 @@
     e.preventDefault()
     e.stopPropagation()
     if (e.key === 'Escape') {
-      recording = false
+      recording = null
       return
     }
     const accel = fromEvent(e)
     if (accel) {
-      recording = false
-      save({ popup_hotkey: accel })
+      const which = recording
+      recording = null
+      save({ [which]: accel })
     }
   }
 
@@ -588,9 +625,8 @@
     // перезагрузки при смене языка).
     api.settingsCloseGuard(false).catch(() => {})
     api.settings().then((v) => {
-      s = v
+      saves.loaded(v)
       demoSize = { w: v.popup_width, h: v.popup_height }
-      applyTheme(v.theme, v.mode)
     })
     isEnabled().then((v) => (autostart = v)).catch(() => {})
     // Страница могла перезагрузиться при открытом примере окна — спрятать его.
@@ -603,8 +639,7 @@
       listen('clipwire://update-available', () => checkUpdates()),
       listen<string>('clipwire://update-ready', (e) => (updateReady = e.payload)),
       listen<Settings>('clipwire://settings-changed', (e) => {
-        s = e.payload
-        applyTheme(e.payload.theme, e.payload.mode)
+        saves.loaded(e.payload)
       }),
       // События группы Rust хранит, пока окно их не заберёт: событие —
       // только повод забрать.
@@ -767,15 +802,22 @@
             min="0"
             max="4"
             step="1"
-            value={retentions.findIndex((r) => r.id === s?.retention)}
-            oninput={(e) => save({ retention: retentions[Number(e.currentTarget.value)].id })}
+            bind:this={slider}
+            value={retentions.findIndex((r) => r.id === (shorter?.id ?? s?.retention))}
+            onchange={(e) => setRetention(retentions[Number(e.currentTarget.value)].id)}
             aria-label={t('Срок хранения истории')}
           />
           <div class="ticks">
-            {#each retentions as r (r.id)}<span class:on={s.retention === r.id}>{r.title}</span>{/each}
+            {#each retentions as r (r.id)}<span class:on={(shorter?.id ?? s.retention) === r.id}>{r.title}</span>{/each}
           </div>
           <p class="hint">{t('Закреплённое хранится всегда. История лежит только на этом устройстве и зашифрована.')}</p>
-          {#if confirmClear}
+          {#if shorter}
+            <div class="confirm" role="alert">
+              <span>{t('Записей старше этого срока: {n}. Удалить их?', { n: shorter.n })}</span>
+              <button class="danger" onclick={() => { const { id } = shorter!; shorter = null; void save({ retention: id }) }}>{t('Удалить')}</button>
+              <button onclick={keepRetention}>{t('Отмена')}</button>
+            </div>
+          {:else if confirmClear}
             <div class="confirm">
               <span>{t('Удалить всю историю, кроме закреплённого?')}</span>
               <button class="danger" onclick={clearHistory}>{t('Удалить')}</button>
@@ -1077,9 +1119,32 @@
         <div class="card">
           <div class="kv">
             <span>{t('Окно вставки')}</span>
-            <button class="key" class:rec={recording} onclick={() => (recording = !recording)}>
-              {recording ? t('Нажмите сочетание… (Esc — отмена)') : hotkeyLabel(s.popup_hotkey)}
+            <button
+              class="key"
+              class:rec={recording === 'popup_hotkey'}
+              onclick={() => (recording = recording === 'popup_hotkey' ? null : 'popup_hotkey')}
+            >
+              {recording === 'popup_hotkey' ? t('Нажмите сочетание… (Esc — отмена)') : hotkeyLabel(s.popup_hotkey)}
             </button>
+          </div>
+          <div class="kv">
+            <span>{t('Новая заметка')}</span>
+            <span class="keyset">
+              {#if s.note_hotkey && recording !== 'note_hotkey'}
+                <button class="drop" onclick={() => save({ note_hotkey: '' })}>{t('Убрать')}</button>
+              {/if}
+              <button
+                class="key"
+                class:rec={recording === 'note_hotkey'}
+                onclick={() => (recording = recording === 'note_hotkey' ? null : 'note_hotkey')}
+              >
+                {recording === 'note_hotkey'
+                  ? t('Нажмите сочетание… (Esc — отмена)')
+                  : s.note_hotkey
+                    ? hotkeyLabel(s.note_hotkey)
+                    : t('Не назначено')}
+              </button>
+            </span>
           </div>
         </div>
         {#if info?.system_shortcut}
@@ -1718,6 +1783,21 @@
     font-family: var(--font-mono);
     font-size: var(--text-s);
     align-self: center;
+  }
+  .keyset {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--space-2);
+  }
+  .drop {
+    border: 0;
+    background: none;
+    color: var(--c-muted);
+    font-size: var(--text-s);
+    cursor: pointer;
+  }
+  .drop:hover {
+    color: var(--c-text);
   }
   .key.rec {
     border-color: var(--c-accent);

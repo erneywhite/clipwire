@@ -356,7 +356,11 @@ fn receive(shared: &Shared, offer: &AnyOffer, mime: &str) -> Option<Vec<u8>> {
         let ts = Timespec::try_from(left).ok()?;
         let mut fds = [PollFd::new(&r, PollFlags::IN)];
         match poll(&mut fds, Some(&ts)) {
-            Ok(0) | Err(rustix::io::Errno::INTR) => continue,
+            Ok(0) => {
+                tracing::info!("программа не отдаёт буфер типа {mime}, бросаю");
+                return None;
+            }
+            Err(rustix::io::Errno::INTR) => continue,
             Ok(_) => {}
             Err(_) => return None,
         }

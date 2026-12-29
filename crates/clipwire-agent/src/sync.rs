@@ -12,10 +12,10 @@ use clipwire_core::AdminKey;
 use clipwire_core::delete::DeleteNote;
 use clipwire_core::device::{DeviceCard, Rekey, open_rekey, rekey_public};
 use clipwire_core::p2p::P2P_ALPN;
-use clipwire_core::proto::io::{read_msg, write_msg};
+use clipwire_core::proto::io::{FrameReader, write_msg};
 use clipwire_core::proto::{
     ALPNS, ClientMsg, DeviceEntry, GroupStats, PinStats, ServerMsg, alpn_version, knows_admin,
-    knows_deletes, knows_pins, knows_server_info, knows_stats, server_outdated,
+    knows_deletes, knows_notes, knows_pins, knows_server_info, knows_stats, server_outdated,
 };
 use clipwire_core::{Content, DeviceId, Ext, ExtList, GroupId, GroupKey, Item, ItemId, SourceApp};
 use iroh::endpoint::{Connection, presets};
@@ -24,9 +24,11 @@ use tokio::sync::mpsc;
 
 use crate::blobs::Blobs;
 use crate::devices::{Control, RekeyNotice, Rekeyed};
+use crate::notes::Notes;
 use crate::pins::{PinApply, PinSource, Pins};
 use crate::state::AgentState;
 
+mod note_engine;
 mod pin_engine;
 
 /// Сколько элементов истории отправлять подряд без паузы: половина очереди
@@ -108,6 +110,10 @@ impl HistoryBatcher {
     }
 }
 
+/// Поток сообщений сервера. Чтение стоит в `select!` рядом с правками,
+/// таймерами и командами, поэтому недочитанный кадр должен пережить отмену.
+type Frames = FrameReader<iroh::endpoint::RecvStream>;
+
 /// Что переходит между пачками истории одного входа.
 struct JoinHistory {
     /// Курсор на момент входа. Двигается только после `HistoryEnd`: обрыв
@@ -143,6 +149,16 @@ pub const MAX_RESERVE_ATTEMPTS: u32 = 3;
 /// двигался курсор. Курсор «из будущего» заставил бы пропускать все новые
 /// элементы до той даты: их id меньше курсора.
 pub const MAX_CURSOR_AHEAD: Duration = Duration::from_secs(5 * 60);
+/// Id — это время по часам источника. Элемент устройства с отстающими часами
+/// приходит с id меньше курсора, хотя его ещё не видели. Поэтому в истории
+/// группы уже виденным по одному курсору считается только то, что старше его
+/// на этот запас; более новое отдаётся истории, повторы она узнаёт по id и
+/// содержимому. Не больше самого короткого срока хранения (день), иначе
+/// возвращалось бы удалённое по сроку.
+const CLOCK_LAG: Duration = Duration::from_secs(24 * 3600);
+/// Сколько последних id помнить, чтобы не разбирать их заново при каждом
+/// переподключении. Больше истории группы на сервере по умолчанию.
+const SEEN_KEEP: usize = 512;
 /// Элемент, который сервер разослал сейчас (`Deliver`), идёт в буфер ОС, если
 /// скопирован не раньше этого. Окно широкое: время копирования берётся с
 /// часов источника, и у источника с отстающими часами узкое окно не
@@ -298,6 +314,10 @@ pub enum Event {
         item: Item,
         own: Option<Vec<usize>>,
     },
+    /// Заметки изменились с другого устройства или дошли до сервера.
+    NotesChanged,
+    /// Правка заметки не ушла в группу (место, размер): текст для человека.
+    NoteFailed(String),
     /// Сервер не принял закреп (квота, размер): текст для человека. Запись
     /// остаётся закреплённой только на этом устройстве.
     PinFailed(String),
@@ -480,6 +500,9 @@ pub struct Engine {
     pin_source: Option<Arc<dyn PinSource>>,
     /// Закрепы в текущей сессии: страницы, ответы, отправленное.
     ps: pin_engine::PinSession,
+    /// Заметки устройства; `None` — не синхронизируются.
+    notes: Option<Arc<Notes>>,
+    ns: note_engine::NoteSession,
     /// Файлы закрепов, которые ждут резерва, и починка закрепов: живёт
     /// дольше сессии (до перезапуска движка).
     fix: pin_engine::Repairs,
@@ -489,6 +512,10 @@ pub struct Engine {
     admin_waiters: VecDeque<crate::admin::AdminWaiter>,
     /// Ключ администратора сменили в этой сессии: войти с новым.
     admin_reauth: bool,
+    /// Что из ждущего связи отправлять уже нельзя.
+    withdrawn: crate::service::Withdrawn,
+    /// Последние id чужих элементов этого запуска ([`SEEN_KEEP`]).
+    seen: VecDeque<ItemId>,
     /// Id элементов, недавно отданных в буфер ([`Event::Incoming`]): повтор
     /// того же элемента идёт только в историю. Нужен для id из будущего —
     /// по ним курсор не двигается и повтор им не отсекается.
@@ -558,8 +585,12 @@ impl Engine {
             pins: None,
             pin_source: None,
             ps: Default::default(),
+            notes: None,
+            ns: Default::default(),
             fix: Default::default(),
             pin_stats_waiters: VecDeque::new(),
+            seen: VecDeque::new(),
+            withdrawn: Default::default(),
             clipped: VecDeque::new(),
             admin_waiters: VecDeque::new(),
             admin_reauth: false,
@@ -594,6 +625,11 @@ impl Engine {
         if let Some(store) = &self.deletes_store {
             store.save(&self.pending_deletes);
         }
+    }
+
+    pub(crate) fn with_withdrawn(mut self, w: crate::service::Withdrawn) -> Self {
+        self.withdrawn = w;
+        self
     }
 
     pub fn with_control(mut self, control: mpsc::Receiver<Control>) -> Self {
@@ -1044,7 +1080,7 @@ impl Engine {
         let mut join_history = JoinHistory::new(self.cursor);
         let mut flushed = None;
         loop {
-            match tokio::time::timeout(CONNECT_TIMEOUT, read_msg(&mut recv))
+            match tokio::time::timeout(CONNECT_TIMEOUT, recv.next())
                 .await
                 .context(tr("сервер не дослал историю"))??
             {
@@ -1093,6 +1129,7 @@ impl Engine {
         self.emit(Event::Status(Status::Online));
         tracing::info!("на связи с сервером");
 
+        self.drop_withdrawn();
         if let Some(c) = self.pending.take() {
             self.push(&conn, &mut send, c).await?;
         }
@@ -1103,10 +1140,29 @@ impl Engine {
         self.pin_send(&conn, &key, &mut send).await?;
         let storage = self.blobs.as_ref().map(|b| b.storage().clone());
         let pins = self.pins.clone();
+        self.notes_start(knows_notes(alpn));
+        self.note_send(&key, &mut send, false).await?;
+        let notes = self.notes.clone();
 
         loop {
             let repair_at = self.ps.next_repair();
+            let notes_at = self.ns.due;
             tokio::select! {
+                // Прошла пауза после правки заметки.
+                _ = async {
+                    match notes_at {
+                        Some(t) => tokio::time::sleep_until(t.into()).await,
+                        None => std::future::pending().await,
+                    }
+                }, if self.ns.ready && notes_at.is_some() => {
+                    self.note_send(&key, &mut send, false).await?;
+                }
+                _ = async {
+                    match &notes {
+                        Some(n) => n.wake.notified().await,
+                        None => std::future::pending().await,
+                    }
+                }, if self.ns.ready => self.note_edited(),
                 // Подошёл срок починки закрепа (`pin_engine::pin_repairs`).
                 _ = async {
                     match repair_at {
@@ -1141,6 +1197,8 @@ impl Engine {
                 c = local.recv() => match c {
                     Some(c) => self.push(&conn, &mut send, c).await?,
                     None => {
+                        // Правки заметок, которые ждали паузы.
+                        self.note_send(&key, &mut send, true).await?;
                         // Закрываем поток и ждём, пока сервер его дочитает: при
                         // немедленном close QUIC выбросит ещё не доставленное.
                         // Подтверждения QUIC мало: сервер мог получить данные, но
@@ -1149,17 +1207,18 @@ impl Engine {
                         // Сервер закрывает свой поток, только дочитав наш до конца.
                         let _ = send.finish();
                         let _ = tokio::time::timeout(Duration::from_secs(3), async {
-                            while let Ok(Some(_)) = read_msg::<_, ServerMsg>(&mut recv).await {}
+                            while let Ok(Some(_)) = recv.next::<ServerMsg>().await {}
                         })
                         .await;
                         conn.close(0u32.into(), b"bye");
                         return Ok(());
                     }
                 },
-                msg = read_msg::<_, ServerMsg>(&mut recv) => match msg? {
+                msg = recv.next::<ServerMsg>() => match msg? {
                     Some(m) => {
                         self.handle_msg(&key, m)?;
                         self.pin_send(&conn, &key, &mut send).await?;
+                        self.note_send(&key, &mut send, false).await?;
                         // Настройки группы спрашиваем, когда сервер ответил
                         // на проверку карточек: сервер без карточек их тем
                         // более не знает, а обрыв от незнакомого сообщения
@@ -1293,6 +1352,10 @@ impl Engine {
         // ответы уходят серверу).
         if pin_engine::is_pin_msg(&msg) {
             self.ps.inbox.push_back(msg);
+            return Ok(());
+        }
+        if note_engine::is_note_msg(&msg) {
+            self.note_inbox(msg);
             return Ok(());
         }
         if crate::admin::is_admin_reply(&msg) {
@@ -1458,11 +1521,11 @@ impl Engine {
     async fn await_devices(
         &mut self,
         key: &GroupKey,
-        recv: &mut iroh::endpoint::RecvStream,
+        recv: &mut Frames,
         wait: Duration,
     ) -> Result<Vec<DeviceEntry>> {
         loop {
-            let msg = tokio::time::timeout(wait, read_msg::<_, ServerMsg>(recv))
+            let msg = tokio::time::timeout(wait, recv.next::<ServerMsg>())
                 .await
                 .context(tr("сервер не прислал список устройств"))??;
             match msg {
@@ -1493,7 +1556,7 @@ impl Engine {
         ep: &Endpoint,
         addr: EndpointAddr,
         send: &mut iroh::endpoint::SendStream,
-        recv: &mut iroh::endpoint::RecvStream,
+        recv: &mut Frames,
         remove: &[DeviceId],
         confirmed: &[DeviceId],
     ) -> Result<Result<Rekeyed, String>> {
@@ -1545,7 +1608,8 @@ impl Engine {
         }
         // Закрепы — тоже до рассылки пакетов: сервер чистит закрепы старой
         // группы при смене ключа, и устройства с новым ключом подтянут их
-        // уже из новой группы.
+        // уже из новой группы. Заметки каждое устройство зальёт туда само
+        // (`crate::notes`).
         self.reseal_pins(&new_key, &mut send2).await?;
         // Ответ на список значит, что карточка (и настройки, и закрепы) уже
         // записаны.
@@ -1553,7 +1617,7 @@ impl Engine {
         // Закрепы, которые новая группа не приняла (квота сервера).
         let mut pin_fails: Vec<clipwire_core::proto::PinFail> = Vec::new();
         loop {
-            match tokio::time::timeout(CONNECT_TIMEOUT, read_msg::<_, ServerMsg>(&mut recv2))
+            match tokio::time::timeout(CONNECT_TIMEOUT, recv2.next::<ServerMsg>())
                 .await
                 .context(tr("новая группа не ответила"))??
             {
@@ -1605,7 +1669,7 @@ impl Engine {
         .await?;
         // Успех — сервер закрывает поток без сообщений.
         let res = loop {
-            let msg = tokio::time::timeout(CONNECT_TIMEOUT, read_msg::<_, ServerMsg>(recv))
+            let msg = tokio::time::timeout(CONNECT_TIMEOUT, recv.next::<ServerMsg>())
                 .await
                 .context(tr("сервер не ответил на смену ключа"))??;
             match msg {
@@ -1697,6 +1761,11 @@ impl Engine {
             if !wanted && !unseen {
                 continue;
             }
+            // Не новее курсора, но в пределах запаса на часы: разбирается,
+            // только если в этом запуске ещё не приходил.
+            if !unseen && !*backfill && self.seen.contains(&sealed.id) {
+                continue;
+            }
             match key.open(sealed) {
                 Ok(item) => {
                     self.note_places(&item);
@@ -1710,7 +1779,8 @@ impl Engine {
                     }
                     // История идёт от старых к новым: обычный элемент
                     // вытесняет прежнего кандидата в историю.
-                    if !*backfill && j.cursor.is_some() {
+                    self.remember(sealed.id);
+                    if !*backfill && unseen && j.cursor.is_some() {
                         out.extend(j.held.replace(item));
                     } else {
                         out.push(item);
@@ -1737,13 +1807,23 @@ impl Engine {
         }
     }
 
-    /// Элемент, который сервер разослал сейчас.
+    /// Элемент, который сервер разослал сейчас. С курсором не сравнивается:
+    /// у источника с отстающими часами id меньше, а большой элемент приходит
+    /// позже соседних, хотя скопирован раньше. Повторы ловят `clipped` и
+    /// история (по id и отметкам об удалении).
     fn deliver(&mut self, sealed: &clipwire_core::SealedItem) {
-        if sealed.origin == self.device || self.cursor.is_some_and(|c| sealed.id <= c) {
+        if sealed.origin == self.device {
             return;
         }
         match self.state.invite.group_key.open(sealed) {
             Ok(item) => {
+                // Пришёл, пока шла история входа, и уже был в ней: буфер мог
+                // получить элемент свежее.
+                if self.seen.contains(&item.id) {
+                    self.emit(Event::History(vec![item]));
+                    return;
+                }
+                self.remember(item.id);
                 self.times.mark_received();
                 self.accept(item, FRESH_LIVE)
             }
@@ -1790,7 +1870,7 @@ impl Engine {
         &mut self,
         key: &GroupKey,
         send: &mut iroh::endpoint::SendStream,
-        recv: &mut iroh::endpoint::RecvStream,
+        recv: &mut Frames,
     ) -> Result<()> {
         if !self.backfill_pending() {
             return Ok(());
@@ -1800,7 +1880,7 @@ impl Engine {
         if !again.is_empty() {
             tracing::info!(n = again.len(), "повторяю неподтверждённую историю");
         }
-        again.extend(self.backfill.drain(..));
+        again.append(&mut self.backfill);
         self.backfill = again;
         tracing::info!(
             confirmed = self.backfill_confirmed,
@@ -1856,7 +1936,7 @@ impl Engine {
         &mut self,
         key: &GroupKey,
         send: &mut iroh::endpoint::SendStream,
-        recv: &mut iroh::endpoint::RecvStream,
+        recv: &mut Frames,
     ) -> Result<()> {
         if self.backfill_unconfirmed.is_empty() {
             return Ok(());
@@ -1915,6 +1995,16 @@ impl Engine {
             self.emit(Event::History(vec![item]));
         }
         self.set_cursor(id);
+    }
+
+    fn remember(&mut self, id: ItemId) {
+        if self.seen.contains(&id) {
+            return;
+        }
+        if self.seen.len() >= SEEN_KEEP {
+            self.seen.pop_front();
+        }
+        self.seen.push_back(id);
     }
 
     /// Сдвинуть курсор вперёд. Id «из будущего» (часы источника спешат или
@@ -1978,8 +2068,13 @@ impl Engine {
     /// отменяются при следующем соединении. Архивы его папок из outbox
     /// удаляются: загружать их некому.
     fn replace_pending(&mut self, c: Outgoing) {
+        self.discard_pending();
+        self.pending = Some(c);
+    }
+
+    fn discard_pending(&mut self) {
         let reserved = std::mem::take(&mut self.pending_reserved);
-        if let Some(old) = self.pending.replace(c)
+        if let Some(old) = self.pending.take()
             && !old.reused
             && let (Some(b), Content::Files(files)) = (&self.blobs, &old.content)
         {
@@ -1989,6 +2084,29 @@ impl Engine {
             b.discard_outbox(files);
         }
         self.reserve_failures = 0;
+    }
+
+    /// Забыть ждущее копирование, если его отозвали ([`Withdrawn`]).
+    ///
+    /// [`Withdrawn`]: crate::service::Withdrawn
+    fn drop_withdrawn(&mut self) {
+        if self.pending.as_ref().is_some_and(|c| self.is_withdrawn(c)) {
+            self.discard_pending();
+        }
+    }
+
+    /// Хэш остаётся в списке: то же содержимое может ждать и в `pending`, и в
+    /// канале. Убирает его новое обычное копирование (`Copier::send`).
+    fn is_withdrawn(&self, c: &Outgoing) -> bool {
+        let gone = self
+            .withdrawn
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&c.content.hash());
+        if gone {
+            tracing::info!("ждавшее связи скопировали снова без отправки, не отправляю");
+        }
+        gone
     }
 
     /// Вернуть неотправленный элемент в очередь движка: он уйдёт первым
@@ -2009,6 +2127,14 @@ impl Engine {
         send: &mut iroh::endpoint::SendStream,
         out: Outgoing,
     ) -> Result<()> {
+        // Пока движок подключался, элемент ждал в канале, а не в `pending`.
+        if self.is_withdrawn(&out) {
+            if let (Some(b), Content::Files(files), false) = (&self.blobs, &out.content, out.reused)
+            {
+                b.discard_outbox(files);
+            }
+            return Ok(());
+        }
         let Outgoing {
             content: c,
             ext,
@@ -2086,7 +2212,7 @@ impl Engine {
 }
 
 /// Брать ли элемент истории группы при входе: чужой и ещё не виденный.
-/// Обычные элементы не новее курсора уже были у нас. Чужую локальную историю
+/// Обычные элементы старше курсора с запасом [`CLOCK_LAG`] уже были у нас. Чужую локальную историю
 /// берём всегда: её id старые, курсор про неё ничего не говорит, а повтор
 /// отсеет история по содержимому. Флаг `backfill` лежит вне шифрования, и
 /// сервер может выдать за локальную историю любой старый элемент: то, что
@@ -2098,7 +2224,15 @@ fn wanted_from_history(
     cursor: Option<ItemId>,
     me: DeviceId,
 ) -> bool {
-    let seen = !backfill && cursor.is_some_and(|c| s.id <= c);
+    let lag = CLOCK_LAG.as_millis() as u64;
+    let seen = !backfill
+        && cursor.is_some_and(|c| {
+            s.id == c
+                || match (s.id.ms(), c.ms()) {
+                    (Some(id), Some(c)) => id < c.saturating_sub(lag),
+                    _ => s.id <= c,
+                }
+        });
     s.origin != me && !seen
 }
 
@@ -2195,11 +2329,12 @@ async fn join(
     key: &clipwire_core::GroupKey,
     token: Option<&str>,
     admin: Option<&AdminKey>,
-) -> Result<(iroh::endpoint::SendStream, iroh::endpoint::RecvStream), JoinFail> {
-    let (mut send, mut recv) = conn
+) -> Result<(iroh::endpoint::SendStream, Frames), JoinFail> {
+    let (mut send, recv) = conn
         .open_bi()
         .await
         .map_err(|e| JoinFail::Closed(e.to_string()))?;
+    let mut recv = FrameReader::new(recv);
     let admin = admin.filter(|_| knows_admin(conn.alpn()));
     let msg = match (admin, token) {
         (Some(a), _) => ClientMsg::JoinAsAdmin {
@@ -2220,7 +2355,7 @@ async fn join(
     write_msg(&mut send, &msg)
         .await
         .map_err(|e| JoinFail::Closed(e.to_string()))?;
-    let reply = tokio::time::timeout(CONNECT_TIMEOUT, read_msg(&mut recv))
+    let reply = tokio::time::timeout(CONNECT_TIMEOUT, recv.next())
         .await
         .map_err(|_| JoinFail::Other(anyhow::anyhow!(tr("сервер не ответил на вход"))))?;
     match reply {
@@ -2628,6 +2763,62 @@ mod tests {
         let (clip, hist) = drain(&mut rx);
         assert_eq!(clip, texts(&[lagging, fresh]));
         assert_eq!(hist, texts(&[old]));
+    }
+
+    #[test]
+    fn withdrawn_copy_is_dropped_before_sending() {
+        let (e, _rx) = engine(None);
+        let w = crate::service::Withdrawn::default();
+        let mut e = e.with_withdrawn(w.clone());
+        let c = Content::Text("пароль".into());
+        w.lock().unwrap().insert(c.hash());
+        e.replace_pending(Outgoing::from(Content::Text("другое".into())));
+        e.drop_withdrawn();
+        assert!(e.pending.is_some());
+        e.replace_pending(Outgoing::from(c));
+        e.drop_withdrawn();
+        assert!(e.pending.is_none());
+    }
+
+    /// Часы источника отстают: id меньше курсора, который двинуло своё или
+    /// чужое копирование.
+    #[test]
+    fn lagging_source_is_not_lost() {
+        let now = now_ms();
+        let cursor = sealed(3, now);
+        let lagging = sealed(2, now - 60_000);
+        let (mut e, mut rx) = engine(Some(cursor.id));
+        e.deliver(&lagging);
+        let (clip, _) = drain(&mut rx);
+        assert_eq!(clip, texts(&[now - 60_000]));
+        // Отдан в истории входа и пришёл ещё раз рассылкой: свежее его в
+        // буфере остаётся.
+        let (mut j, mut jx) = engine(Some(sealed(2, now - 60_000).id));
+        let (x, y) = (sealed(2, now - 2_000), sealed(2, now - 1_000));
+        j.apply_history(vec![(x.clone(), false), (y.clone(), false)]);
+        assert_eq!(drain(&mut jx).0, texts(&[now - 1_000]));
+        j.deliver(&x);
+        assert!(drain(&mut jx).0.is_empty());
+        // Повтор того же — не в буфер, курсор назад не идёт.
+        e.deliver(&lagging);
+        assert!(drain(&mut rx).0.is_empty());
+        assert_eq!(e.cursor, Some(cursor.id));
+
+        // Пропущенное без связи — в историю, буфер не трогает.
+        let (mut e, mut rx) = engine(Some(cursor.id));
+        let old = sealed(2, now - CLOCK_LAG.as_millis() as u64 - 60_000);
+        let all = vec![
+            (old, false),
+            (lagging.clone(), false),
+            (cursor.clone(), false),
+        ];
+        e.apply_history(all.clone());
+        let (clip, hist) = drain(&mut rx);
+        assert!(clip.is_empty());
+        assert_eq!(hist, texts(&[now - 60_000]));
+        // Переподключение не разбирает то же самое заново.
+        e.apply_history(all);
+        assert!(drain(&mut rx).1.is_empty());
     }
 
     #[test]

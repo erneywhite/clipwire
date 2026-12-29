@@ -26,7 +26,13 @@ pub fn get_status(app: AppHandle) -> StatusDto {
 }
 
 #[tauri::command]
-pub fn set_paused(app: AppHandle, state: State<'_, AppState>, paused: bool) {
+pub fn set_paused(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    paused: bool,
+) -> CmdResult<()> {
+    crate::admin::only_settings(&window)?;
     if let Some(s) = state
         .service
         .lock()
@@ -36,6 +42,7 @@ pub fn set_paused(app: AppHandle, state: State<'_, AppState>, paused: bool) {
         s.set_paused(paused);
     }
     publish_status(&app);
+    Ok(())
 }
 
 /// Код приглашения для нового устройства (в нём ключ группы).
@@ -67,7 +74,12 @@ fn ensure_unconfigured(app: &AppHandle) -> CmdResult<()> {
 /// черновике: повтор после обрыва входит в ту же группу, и код не сгорает.
 /// Возвращает код приглашения.
 #[tauri::command]
-pub async fn create_group(app: AppHandle, server_code: String) -> CmdResult<String> {
+pub async fn create_group(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    server_code: String,
+) -> CmdResult<String> {
+    crate::admin::only_settings(&window)?;
     use clipwire_agent::admin::Creation;
     let creation = clipwire_agent::admin::creation_code(server_code.trim())?;
     // Двойной клик или вход параллельно с созданием: второй ждёт первого и
@@ -106,7 +118,12 @@ static SETUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Остальные устройства: войти по коду приглашения.
 #[tauri::command]
-pub async fn join_group(app: AppHandle, invite_code: String) -> CmdResult<()> {
+pub async fn join_group(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    invite_code: String,
+) -> CmdResult<()> {
+    crate::admin::only_settings(&window)?;
     let invite = Invite::decode(&invite_code).map_err(err)?;
     let _busy = SETUP.lock().await;
     ensure_unconfigured(&app)?;
@@ -255,7 +272,7 @@ fn file_image_url(f: &clipwire_core::FileRef, path: &std::path::Path) -> Option<
     ))
 }
 
-fn png_url(png: &[u8]) -> String {
+pub(crate) fn png_url(png: &[u8]) -> String {
     format!(
         "data:image/png;base64,{}",
         data_encoding::BASE64.encode(png)
@@ -619,10 +636,12 @@ pub fn history_delete(app: AppHandle, state: State<'_, AppState>, id: String) ->
 /// здесь, как при удалении закреплённой записи: иначе они вернулись бы.
 #[tauri::command]
 pub fn history_clear(
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
     keep_pinned: bool,
-) -> CmdResult<()> {
+) -> Result<(), String> {
+    crate::admin::only_settings(&window)?;
     if !keep_pinned && let Some(pins) = group_pins(&state) {
         let pinned = state
             .history
@@ -659,8 +678,27 @@ pub fn get_settings(state: State<'_, AppState>) -> Settings {
         .clone()
 }
 
+/// Сколько записей уйдёт, если поставить такой срок хранения.
+#[tauri::command(async)]
+pub fn history_expired(
+    app: AppHandle,
+    retention: clipwire_agent::settings::Retention,
+) -> CmdResult<usize> {
+    let state = app.state::<AppState>();
+    let now = clipwire_agent::history::now_ms();
+    clipwire_agent::history::read(&state.history, state.reader.as_ref(), |h| {
+        h.count_expired(retention, now)
+    })
+    .map_err(err)
+}
+
 #[tauri::command]
-pub async fn save_settings(app: AppHandle, mut settings: Settings) -> CmdResult<()> {
+pub async fn save_settings(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    mut settings: Settings,
+) -> Result<(), String> {
+    crate::admin::only_settings(&window)?;
     let state = app.state::<AppState>();
     // Чтение, запись на диск и замена в памяти — под одним замком: канал MCP
     // пишет настройки так же (`mcp::update_settings`), и записи не теряются.
@@ -682,15 +720,22 @@ pub async fn save_settings(app: AppHandle, mut settings: Settings) -> CmdResult<
     );
     clipwire_agent::clipboard::set_image_as_file(settings.image_as_file);
     clipwire_agent::service::set_send_kinds(settings.send_kinds.bits());
+    clipwire_agent::service::set_retention(settings.retention);
+    if old.retention != settings.retention {
+        // Человек уже согласился удалить старое: не ждать ежечасной чистки.
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || crate::prune_history(&app));
+    }
     clipwire_agent::exclusions::set(&settings.exclusion_rules);
     clipwire_agent::exclusions::set_gitignore(settings.use_gitignore);
 
-    if old.popup_hotkey != settings.popup_hotkey
+    if (&old.popup_hotkey, &old.note_hotkey) != (&settings.popup_hotkey, &settings.note_hotkey)
         && let Err(e) = crate::popup::register_hotkey(&app)
     {
         // Неудачное сочетание (занято другой программой) — откатываем на старое.
         let mut s = state.settings.lock().unwrap_or_else(|e| e.into_inner());
         s.popup_hotkey = old.popup_hotkey.clone();
+        s.note_hotkey = old.note_hotkey.clone();
         let _ = s.save(&state.paths.dir);
         drop(s);
         let _ = crate::popup::register_hotkey(&app);
@@ -867,7 +912,8 @@ pub fn set_window_background(app: AppHandle, color: String) {
 /// Поставить обновление сейчас (кнопка в «О программе»). Движок
 /// останавливается так же, как при выходе; на Windows процесс завершается.
 #[tauri::command]
-pub async fn update_install(app: AppHandle) -> CmdResult<()> {
+pub async fn update_install(window: tauri::WebviewWindow, app: AppHandle) -> Result<(), String> {
+    crate::admin::only_settings(&window)?;
     crate::updates::install(app).await
 }
 

@@ -46,6 +46,9 @@ services:
       # CLIPWIRE_PIN_BYTES: 2147483648
       # CLIPWIRE_PIN_RECORDS: 20000
       # CLIPWIRE_PIN_TOTAL_BYTES: 4294967296
+      # CLIPWIRE_NOTE_MAX: 10000
+      # CLIPWIRE_NOTE_BYTES: 67108864
+      # CLIPWIRE_NOTE_TOTAL_BYTES: 1073741824
       # Скорость, с которой relay читает от одного клиента, байт/с (0 - без предела):
       # CLIPWIRE_RELAY_RATE: 16777216
       # Сколько неизвестных серверу устройств (новых и исключённых) держат relay сразу:

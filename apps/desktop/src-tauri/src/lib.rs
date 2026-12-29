@@ -11,6 +11,7 @@ mod files;
 mod link;
 mod mcp;
 pub mod mcp_bridge;
+mod notes;
 mod popup;
 mod settings_window;
 mod sound;
@@ -41,6 +42,8 @@ pub struct AppState {
     /// Второе соединение с историей для долгих чтений (списки с поиском,
     /// проверки файлов): без замка `history`.
     pub reader: Option<clipwire_agent::history::HistoryReader>,
+    /// Заметки: есть и без группы, в группе их синхронизирует сервис.
+    pub notes: Arc<clipwire_agent::notes::Notes>,
     /// Список игнорируемых программ, общий с сервисом: меняется без перезапуска.
     pub ignored_apps: Arc<Mutex<Vec<String>>>,
     /// Настройка `file_upload_limit_mb`, общая с сервисом.
@@ -238,6 +241,7 @@ fn start_service_with(app: &AppHandle, backfill: bool) -> anyhow::Result<bool> {
         state.history.clone(),
         state.ignored_apps.clone(),
         state.upload_limit_mb.clone(),
+        state.notes.clone(),
         std::sync::Arc::new(move |e| match e {
             UiEvent::Status(_) => publish_status(&handle),
             // Записи из чужой истории приходят пачками (вход в группу, импорт
@@ -285,6 +289,12 @@ fn start_service_with(app: &AppHandle, backfill: bool) -> anyhow::Result<bool> {
             UiEvent::PinFailed(why) => {
                 tracing::warn!("{why}");
                 let _ = handle.emit("clipwire://pin-failed", &why);
+            }
+            UiEvent::NotesChanged => {
+                let _ = handle.emit("clipwire://notes-changed", ());
+            }
+            UiEvent::NoteFailed(why) => {
+                let _ = handle.emit("clipwire://note-failed", &why);
             }
             UiEvent::NewEntry => {
                 let on = handle
@@ -372,6 +382,7 @@ fn load_state() -> anyhow::Result<AppState> {
     clipwire_agent::i18n::set_language(&settings.language);
     clipwire_agent::clipboard::set_image_as_file(settings.image_as_file);
     clipwire_agent::service::set_send_kinds(settings.send_kinds.bits());
+    clipwire_agent::service::set_retention(settings.retention);
     clipwire_agent::exclusions::set(&settings.exclusion_rules);
     clipwire_agent::exclusions::set_gitignore(settings.use_gitignore);
     // Связка ключей заперта и человек не открыл её (или служба не ответила):
@@ -394,6 +405,7 @@ fn load_state() -> anyhow::Result<AppState> {
         settings: Mutex::new(settings),
         reader: history.reader(),
         history: Arc::new(Mutex::new(history)),
+        notes: clipwire_agent::notes::Notes::open(&paths.dir)?,
         service: Mutex::new(None),
         service_attempted: Default::default(),
         excluded: Default::default(),
@@ -412,38 +424,50 @@ fn spawn_pruner(app: AppHandle) {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
         loop {
             tick.tick().await;
-            let state = app.state::<AppState>();
-            let retention = state
-                .settings
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .retention;
-            let res = state
-                .history
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .prune(retention, now_ms());
-            match res {
-                Ok(0) => {}
-                Ok(n) => {
-                    tracing::info!("из истории удалено устаревших: {n}");
-                    let _ = app.emit("clipwire://history-changed", ());
-                }
-                Err(e) => tracing::warn!("очистка истории не удалась: {e:#}"),
-            }
-            cache::prune_later(&app);
+            prune_history(&app);
         }
     });
 }
 
+/// Удалить из истории записи старше срока хранения.
+pub fn prune_history(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let retention = state
+        .settings
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retention;
+    let res = state
+        .history
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .prune(retention, now_ms());
+    match res {
+        Ok(0) => {}
+        Ok(n) => {
+            tracing::info!("из истории удалено устаревших: {n}");
+            let _ = app.emit("clipwire://history-changed", ());
+        }
+        Err(e) => tracing::warn!("очистка истории не удалась: {e:#}"),
+    }
+    cache::prune_later(app);
+}
+
+/// Перезапуски идут по одному: два сразу запустили бы два движка, и второй
+/// вытеснил бы первый без остановки.
+static RESTART: std::sync::LazyLock<tauri::async_runtime::Mutex<()>> =
+    std::sync::LazyLock::new(Default::default);
+
 /// Остановить синхронизацию (если идёт) и запустить заново с текущими настройками.
 pub async fn restart_service(app: &AppHandle) -> anyhow::Result<bool> {
+    let _one = RESTART.lock().await;
     stop_service(app).await;
     start_service(app)
 }
 
 /// Перезапуск после входа в группу: локальная история уходит в группу.
 pub async fn restart_service_joined(app: &AppHandle) -> anyhow::Result<bool> {
+    let _one = RESTART.lock().await;
     stop_service(app).await;
     start_service_with(app, true)
 }
@@ -473,6 +497,11 @@ pub fn apply_capture_protection(app: &AppHandle, on: bool) {
             let _ = w.set_content_protected(on);
         }
     }
+    for (label, w) in app.webview_windows() {
+        if notes::is_window(&label) {
+            let _ = w.set_content_protected(on);
+        }
+    }
 }
 
 /// Фон окон в цвет темы: виден, пока страница грузится и пока окно меняет размер.
@@ -489,6 +518,11 @@ pub fn apply_window_background(app: &AppHandle, hex: &str) {
     *WINDOW_BACKGROUND.lock().unwrap_or_else(|e| e.into_inner()) = Some(color);
     for label in ["settings", "popup", "preview", "editor"] {
         if let Some(w) = app.get_webview_window(label) {
+            let _ = w.set_background_color(Some(color));
+        }
+    }
+    for (label, w) in app.webview_windows() {
+        if notes::is_window(&label) {
             let _ = w.set_background_color(Some(color));
         }
     }
@@ -544,6 +578,16 @@ pub fn destroy_window_if(
 /// обработчик событий окна, меню трея) зависает намертво: WebView2 ждёт тот
 /// же поток. Поэтому звать только из фонового потока или async-команды.
 pub fn ensure_window(app: &AppHandle, label: &str) -> Result<(tauri::WebviewWindow, bool), String> {
+    ensure_window_as(app, label, label)
+}
+
+/// [`ensure_window`] для окон, которых бывает несколько: описание берётся из
+/// конфига по `template`, а метка у каждого своя.
+pub fn ensure_window_as(
+    app: &AppHandle,
+    template: &str,
+    label: &str,
+) -> Result<(tauri::WebviewWindow, bool), String> {
     // Два одновременных вызова не должны создавать окно дважды: вторая
     // попытка с той же меткой упала бы. Тот же замок держит и
     // `destroy_window_if`: окно, которое закрывают, не отдаётся как живое.
@@ -560,14 +604,15 @@ pub fn ensure_window(app: &AppHandle, label: &str) -> Result<(tauri::WebviewWind
     if let Some(w) = app.get_webview_window(label) {
         return Ok((w, false));
     }
-    let config = app
+    let mut config = app
         .config()
         .app
         .windows
         .iter()
-        .find(|c| c.label == label)
+        .find(|c| c.label == template)
         .cloned()
-        .ok_or_else(|| format!("в конфиге нет окна {label}"))?;
+        .ok_or_else(|| format!("в конфиге нет окна {template}"))?;
+    config.label = label.to_string();
     let mut builder =
         tauri::WebviewWindowBuilder::from_config(app, &config).map_err(|e| e.to_string())?;
     let background = *WINDOW_BACKGROUND.lock().unwrap_or_else(|e| e.into_inner());
@@ -671,6 +716,8 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
         if args.iter().any(|a| a == "--popup") {
             popup::show(app);
+        } else if args.iter().any(|a| a == "--note") {
+            popup::show_note(app, None);
         } else {
             show_settings(app);
         }
@@ -722,6 +769,7 @@ pub fn run() {
             commands::history_delete_pinned,
             commands::history_delete,
             commands::history_clear,
+            commands::history_expired,
             commands::get_settings,
             commands::exclusion_defaults,
             commands::save_settings,
@@ -740,6 +788,16 @@ pub fn run() {
             commands::copy_quietly,
             commands::set_window_background,
             popup::popup_preview,
+            popup::popup_ready,
+            notes::notes_list,
+            notes::note_get,
+            notes::note_save,
+            notes::note_delete,
+            notes::note_add_entry,
+            notes::note_clip,
+            notes::note_copy,
+            notes::note_detach,
+            notes::note_open,
             popup::popup_hide,
             popup::popup_paste,
             popup::popup_paste_text,
@@ -853,8 +911,11 @@ pub fn run() {
             // виден по значку в трее.
             let background = std::env::args().any(|a| a == "--background");
             let popup = std::env::args().any(|a| a == "--popup");
+            notes::restore_windows(app.handle());
             if popup {
                 popup::show(app.handle());
+            } else if std::env::args().any(|a| a == "--note") {
+                popup::show_note(app.handle(), None);
             } else if !background && !after_update.after_auto {
                 show_settings(app.handle());
             }
@@ -891,6 +952,12 @@ pub fn run() {
                     settings_window::remember_geometry(window);
                     settings_window::size_preview_close(window.app_handle());
                 }
+                WindowEvent::CloseRequested { .. } if notes::is_window(window.label()) => {
+                    notes::forget(window);
+                }
+                WindowEvent::Focused(false) if notes::is_window(window.label()) => {
+                    notes::remember(window);
+                }
                 // Окно вставки исчезает, как только уходит фокус: как меню.
                 WindowEvent::Focused(true) if window.label() == "popup" => {
                     tracing::debug!("окно вставки получило фокус");
@@ -917,6 +984,11 @@ pub fn run() {
             }
             if let tauri::RunEvent::Exit = event {
                 mcp::shutdown(app);
+                for (label, w) in app.webview_windows() {
+                    if notes::is_window(&label) {
+                        notes::remember(&w.as_ref().window());
+                    }
+                }
                 // Дать движку дослать очередь перед выходом.
                 let state = app.state::<AppState>();
                 let service = state

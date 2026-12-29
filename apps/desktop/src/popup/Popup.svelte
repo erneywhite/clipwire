@@ -2,7 +2,7 @@
   import { deviceName, isMac, keys } from '../lib/platform'
   import { onMount, tick } from 'svelte'
   import { listen } from '@tauri-apps/api/event'
-  import { api, type Entry, type FileInfo, type KindFilter, type PinnedDelete, type Settings, type Transfer } from '../lib/api'
+  import { api, type Entry, type FileInfo, type KindFilter, type NoteRow, type Opened, type PinnedDelete, type Settings, type Transfer } from '../lib/api'
   import { canNote, deleteChoices, noteChanged, removeAction } from '../lib/pins'
   import NoteEdit from '../lib/NoteEdit.svelte'
   import { applyTheme } from '../lib/theme'
@@ -10,7 +10,7 @@
   import { canDownload, canDrop, entriesByBlob, entryProgress, fetchLabel, isGone, isHere, onlyThere, progressLabel, type TransferMap } from '../lib/transfer'
   import { getCurrentWindow } from '@tauri-apps/api/window'
   import EntryRow from '../lib/EntryRow.svelte'
-  import { anchored, anchoredById, disjoint, HeightCache, keptInDom, offsets, reloadCount, rowAt, rowsLeft, scrollFor, visibleRange, type Range, type RowShape } from '../lib/vlist'
+  import { anchored, anchoredById, disjoint, HeightCache, keptInDom, offsets, reloadCount, rowAt, rowsLeft, scrollFor, selectedAfter, visibleRange, type Range, type RowShape } from '../lib/vlist'
   import AppTag from '../lib/AppTag.svelte'
   import AiTag from '../lib/AiTag.svelte'
   import { t } from '../lib/i18n'
@@ -19,9 +19,13 @@
   import LinkCard from './LinkCard.svelte'
   import FilePreview from './FilePreview.svelte'
   import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener'
+  import NoteEditor from '../notes/NoteEditor.svelte'
+  import NoteRows from '../notes/NoteRows.svelte'
+  import type { Note } from '../notes/sync'
+  import { plain } from '../notes/md'
 
   let query = $state('')
-  let tab = $state<'all' | 'pinned'>('all')
+  let tab = $state<'all' | 'pinned' | 'notes'>('all')
   // Фильтр по типу: 'all' — без фильтра. Повторный клик по выбранному снимает его.
   let kind = $state<KindFilter>('all')
   const kinds: { id: Exclude<KindFilter, 'all'>; title: string; icon: string }[] = [
@@ -212,6 +216,9 @@
   // Номер списка: смена запроса, вкладки или фильтра его меняет, и ответы
   // на старые запросы отбрасываются.
   let gen = 0
+  // Для какого `gen` список уже показан. Первый ответ нового запроса выбирает
+  // верхнюю строку, а не ту, что стояла в прошлом списке.
+  let shownGen = -1
   // Запрос, по которому построен текущий список. Строка поиска (query) уходит
   // вперёд на паузу перед запросом; до неё перечитывание по событию и
   // подгрузка следующей страницы должны читать тот же список, что на экране.
@@ -254,7 +261,9 @@
       const top = listEl?.scrollTop ?? 0
       const y = anchoredById(before, idsBefore, offs, items.map((e) => e.id), top)
       if (y !== top) tick().then(() => setScroll(y))
-      if (sel >= items.length) sel = Math.max(0, items.length - 1)
+      const from = shownGen === g ? idsBefore : []
+      shownGen = g
+      sel = selectedAfter(from, items.map((e) => e.id), sel)
       if (loadFailed) {
         loadFailed = false
         error = ''
@@ -272,7 +281,7 @@
 
   /** История изменилась: перечитать список, если окно на экране. */
   function historyChanged() {
-    if (!visible) return
+    if (!visible || tab === 'notes') return
     if (refreshing) {
       refreshAgain = true
       return
@@ -319,6 +328,7 @@
   /** Явная смена списка: новый запрос или вкладка. Старая ошибка уже ни к чему. */
   function reload(): Promise<void> {
     search.cancel()
+    if (tab === 'notes') return loadNotes()
     gen++
     applied = query
     sel = 0
@@ -529,6 +539,186 @@
     scrollToSel()
     maybeMore()
     if (preview) openPreview()
+  }
+
+  // ── Вкладка «Заметки» ──
+  // Справа всегда открыт редактор: выбранной заметки или новой.
+  let notes = $state.raw<NoteRow[]>([])
+  let moreNotes = $state(false)
+  let open = $state.raw<{ key: number; id: string | null; note: Note | null; focus: boolean } | null>(null)
+  let noteSide = $state<'left' | 'right'>('right')
+  let noteEditor: ReturnType<typeof NoteEditor> | undefined = $state()
+  /** Какая заметка была открыта в прошлый раз: к ней вкладка и вернётся. */
+  let lastNote: string | null = null
+  let noteKey = 0
+  let notesGen = 0
+
+  async function loadNotes() {
+    const g = ++notesGen
+    try {
+      const res = await api.notesList(query)
+      if (g !== notesGen || tab !== 'notes') return
+      notes = res.rows
+      moreNotes = res.more
+      if (loadFailed) error = ''
+      loadFailed = false
+      // Новую, ещё пустую заметку перечитывание списка не закрывает.
+      if (open && (open.id === null || query === '' || notes.some((n) => n.id === open!.id))) return
+      const next = notes.find((n) => n.id === lastNote) ?? notes[0]
+      if (next) await openNote(next.id)
+      else newNote(false)
+    } catch (e) {
+      error = String(e)
+      loadFailed = true
+    }
+  }
+
+  async function openNote(id: string, focus = false) {
+    if (open?.id === id) {
+      if (focus) noteEditor?.focus()
+      return
+    }
+    const key = ++noteKey
+    lastNote = id
+    try {
+      const note = await api.noteGet(id)
+      // Пока читалась, выбрали другую или ушли с вкладки.
+      if (key !== noteKey || tab !== 'notes') return
+      if (note) open = { key, id, note, focus }
+      else noteGone()
+    } catch (e) {
+      error = String(e)
+    }
+  }
+
+  function newNote(focus = true) {
+    open = { key: ++noteKey, id: null, note: null, focus }
+  }
+
+  /** Заметку удалили здесь или на другом устройстве. */
+  function noteGone() {
+    open = null
+    noteKey++
+    void loadNotes()
+  }
+
+  /** Перейти на вкладку. Заметкам нужно окно с правой частью, остальным нет. */
+  async function goTab(to: typeof tab, focusNew = false) {
+    if (to === tab) return
+    const from = tab
+    tab = to
+    noting = null
+    error = ''
+    if (to === 'notes') {
+      preview = null
+      kind = 'all'
+      // Набранный поиск к заметкам не относится, и наоборот.
+      query = ''
+      if (focusNew) newNote()
+      noteSide = await api.preview(true)
+    } else if (from === 'notes') {
+      open = null
+      noteKey++
+      query = ''
+      await api.preview(false)
+    }
+    await reload()
+    if (!focusNew) input?.focus()
+  }
+
+  function moveNote(d: number) {
+    if (!notes.length) return
+    const i = notes.findIndex((n) => n.id === open?.id)
+    openNote(notes[i < 0 ? 0 : (i + d + notes.length) % notes.length].id)
+  }
+
+  /** Двойной щелчок по вставке в заметке: вставить её в прежнее окно. */
+  async function pasteClip(text: string) {
+    await noteEditor?.flush()
+    try {
+      await api.pasteText(text)
+    } catch (e) {
+      error = String(e)
+    }
+  }
+
+  async function detach() {
+    await noteEditor?.flush()
+    if (!open?.id) return
+    try {
+      await api.noteDetach(open.id)
+    } catch (e) {
+      error = String(e)
+    }
+  }
+
+  function askNoteRemove(id: string | null | undefined, at?: Anchor) {
+    if (!id) return
+    if (!at) {
+      const r = document.querySelector(`[data-id="${id}"]`)?.getBoundingClientRect()
+      at = { x: r ? r.left + 24 : 24, y: r ? r.bottom - 6 : 60 }
+    }
+    showMenu({ entry: null, note: id, x: at.x, y: at.y, kind: 'note-delete' }, true, at.top)
+  }
+
+  async function removeNote(id: string) {
+    closeMenu()
+    try {
+      // Редактор закроется и попробует дописать правку: удаление после неё.
+      if (open?.id === id) await noteEditor?.flush()
+      await api.noteDelete(id)
+      if (open?.id === id) noteGone()
+    } catch (e) {
+      error = String(e)
+    }
+    input?.focus()
+  }
+
+  /** «В заметку»: новая или одна из последних, выбор на месте меню. */
+  async function pickNote() {
+    if (!menu?.entry) return
+    const { entry, x, y } = menu
+    try {
+      recent = (await api.notesList('')).rows.slice(0, 5)
+    } catch (e) {
+      error = String(e)
+      return closeMenu()
+    }
+    showMenu({ entry, note: null, x, y, kind: 'note' }, true)
+  }
+  let recent = $state.raw<NoteRow[]>([])
+
+  async function addToNote(entry: Entry, note: string | null, confirmed = false) {
+    const at = menu ?? { x: 24, y: 60 }
+    closeMenu()
+    try {
+      if (await api.noteAddEntry(note, entry.id, confirmed)) say(t('Добавлено в заметку'))
+      else showMenu({ entry, note, x: at.x, y: at.y, kind: 'note-ask' }, true)
+    } catch (e) {
+      error = String(e)
+    }
+  }
+
+  /** Короткое сообщение вместо подсказок внизу. */
+  let info = $state('')
+  let infoTimer: ReturnType<typeof setTimeout> | undefined
+  function say(text: string) {
+    info = text
+    clearTimeout(infoTimer)
+    infoTimer = setTimeout(() => (info = ''), 2500)
+  }
+
+  function notesKey(e: KeyboardEvent) {
+    // В редакторе клавиши его: Esc возвращает в поиск (NoteEditor).
+    if ((e.target as HTMLElement | null)?.closest?.('.preview-pane')) return
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') moveNote(e.key === 'ArrowDown' ? 1 : -1)
+    else if (e.key === 'Enter') noteEditor?.focus()
+    else if (e.key === 'Escape') void api.hidePopup()
+    else if (e.key === 'Tab') void goTab(e.shiftKey ? 'pinned' : 'all')
+    else if ((e.key === 'Delete' && (e.shiftKey || query === '')) || (isMac && e.metaKey && e.key === 'Backspace'))
+      askNoteRemove(open?.id)
+    else return
+    e.preventDefault()
   }
 
   // Какие файлы записи вставлять: null — все. Сбрасывается при открытии предпросмотра.
@@ -767,18 +957,27 @@
 
   // Меню по правому клику: координаты в окне и запись, к которой оно.
   // 'delete' — выбор, как убрать закреплённую запись.
-  let menu = $state<{ x: number; y: number; entry: Entry; kind: 'actions' | 'delete' | 'pin' } | null>(null)
+  // 'note' — в какую заметку добавить, 'note-ask' — согласие для записи
+  // «только здесь», 'note-delete' — удаление заметки `note`.
+  type MenuKind = 'actions' | 'delete' | 'pin' | 'note' | 'note-ask' | 'note-delete'
+  type Menu = { x: number; y: number; entry: Entry | null; note: string | null; kind: MenuKind }
+  let menu = $state<Menu | null>(null)
   let menuEl: HTMLElement | undefined = $state()
 
-  async function openMenu(entry: Entry, x: number, y: number, keyboard = false, kind: 'actions' | 'delete' | 'pin' = 'actions', top = y) {
-    menu = { entry, x, y, kind }
+  function openMenu(entry: Entry, x: number, y: number, keyboard = false, kind: MenuKind = 'actions', top = y) {
+    return showMenu({ entry, note: null, x, y, kind }, keyboard, top)
+  }
+
+  async function showMenu(m: Menu, keyboard = false, top = m.y) {
+    const { x, y } = m
+    menu = m
     await tick()
     if (!menuEl) return
     // Прижать к краям окна: оно маленькое, меню у нижних строк иначе уедет.
     const r = menuEl.getBoundingClientRect()
     const nx = Math.max(4, Math.min(x, window.innerWidth - r.width - 4))
     const ny = y + r.height > window.innerHeight - 4 ? Math.max(4, top - r.height) : y
-    menu = { entry, x: nx, y: ny, kind }
+    menu = { ...m, x: nx, y: ny }
     if (keyboard) menuEl.querySelector<HTMLButtonElement>('button')?.focus()
   }
 
@@ -826,6 +1025,9 @@
   }
 
   async function onKey(e: KeyboardEvent) {
+    // Enter и стрелки во время набора иероглифов принадлежат методу ввода.
+    // WebKit на последнем Enter уже сбрасывает isComposing, остаётся код 229.
+    if (e.isComposing || e.keyCode === 229) return
     // Поле подписи держит клавиши у себя (NoteEdit). Сюда они доходить не
     // должны, но если дойдут — ни списку, ни поиску они не принадлежат.
     if ((e.target as HTMLElement | null)?.closest?.('.note-edit')) return
@@ -837,6 +1039,13 @@
       }
       return
     }
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.code === 'KeyN') {
+      e.preventDefault()
+      if (tab === 'notes') newNote()
+      else void goTab('notes', true)
+      return
+    }
+    if (tab === 'notes') return notesKey(e)
     if ((search.pending || listing.busy) && e.target !== editor && listKey(e)) {
       // Отменить действие браузера надо сразу, до ожидания; ниже клавиша
       // обрабатывается как обычно, уже по новому списку.
@@ -891,8 +1100,7 @@
         return
       case 'Tab':
         e.preventDefault()
-        tab = tab === 'all' ? 'pinned' : 'all'
-        reload()
+        goTab(e.shiftKey ? (tab === 'all' ? 'notes' : 'all') : tab === 'all' ? 'pinned' : 'notes')
         return
       case ' ':
         // Пробел открывает предпросмотр, пока строка поиска пустая; иначе это пробел в запросе.
@@ -945,49 +1153,74 @@
     document.documentElement.style.setProperty('--popup-w', `${s.popup_width}px`)
   }
 
+  /** Окно показали. */
+  async function onOpened(what: Opened | null) {
+    visible = true
+    search.cancel()
+    // Новый показ: начатые в прошлый раз скачивание и вставка сюда уже не
+    // относятся (скачивание дойдёт в фоне, но вставлять не станет).
+    shown++
+    pasting = false
+    fetching = null
+    query = ''
+    // Фильтр — на один показ: в новый раз окно открывается со всем подряд.
+    kind = 'all'
+    menu = null
+    noting = null
+    sel = 0
+    preview = null
+    error = ''
+    needAccess = false
+    loadFailed = false
+    gen++
+    applied = ''
+    exhausted = false
+    // Окно показано без правой части: вкладка «Заметки» начинается с неё.
+    if (tab === 'notes') tab = 'all'
+    open = null
+    noteKey++
+    info = ''
+    if (what?.note) {
+      lastNote = what.id
+      await goTab('notes', !what.id)
+      noteEditor?.focus()
+      return
+    }
+    // Показ перечитывает первую страницу всегда, даже без изменений истории:
+    // фильтры сброшены, а файлы на диске могли пропасть или появиться.
+    await listing.track(load(PAGE))
+    await tick()
+    // Окно не пересоздаётся, а прокрутка остаётся с прошлого раза: без этого
+    // список мог открыться в середине, и свежие элементы были не видны.
+    setScroll(0)
+    input?.focus()
+  }
+
   onMount(() => {
+    const opened = listen<Opened>('popup://opened', ({ payload }) => onOpened(payload))
+    opened
+      .then(() => api.popupReady())
+      .then((missed) => missed && onOpened(missed))
+      .catch(() => {})
     api.settings().then(applySettings)
     api.deviceInfo().then((i) => (canX11Paste = i.can_paste_into_active)).catch(() => {})
     load()
     const unlisten = [
       listen<Transfer>('clipwire://transfer', (e) => onTransfer(e.payload)),
       listen('clipwire://history-changed', historyChanged),
+      listen('clipwire://notes-changed', () => {
+        if (!visible || tab !== 'notes') return
+        noteEditor?.refresh()
+        void loadNotes()
+      }),
+      listen<string>('clipwire://note-failed', (e) => (error = String(e.payload))),
       listen('clipwire://need-accessibility', () => (needAccess = true)),
       // Сервер не принял закреп (квота, предел числа закрепов): здесь он уже
       // закреплён, но до других устройств не дойдёт.
       listen<string>('clipwire://pin-failed', (e) => (error = String(e.payload))),
       listen<Settings>('clipwire://settings-changed', (e) => applySettings(e.payload)),
       // Живое превью размера из настроек: ширина списка меняется вместе с окном.
-      listen('popup://opened', async () => {
-        visible = true
-        search.cancel()
-        // Новый показ: начатые в прошлый раз скачивание и вставка сюда уже не
-        // относятся (скачивание дойдёт в фоне, но вставлять не станет).
-        shown++
-        pasting = false
-        fetching = null
-        query = ''
-        // Фильтр — на один показ: в новый раз окно открывается со всем подряд.
-        kind = 'all'
-        menu = null
-        noting = null
-        sel = 0
-        preview = null
-        error = ''
-        needAccess = false
-        loadFailed = false
-        gen++
-        applied = ''
-        exhausted = false
-        // Показ перечитывает первую страницу всегда, даже без изменений истории:
-        // фильтры сброшены, а файлы на диске могли пропасть или появиться.
-        await listing.track(load(PAGE))
-        await tick()
-        // Окно не пересоздаётся, а прокрутка остаётся с прошлого раза: без этого
-        // список мог открыться в середине, и свежие элементы были не видны.
-        setScroll(0)
-        input?.focus()
-      }),
+      opened,
       // Окно вставки прячется, как только теряет фокус (lib.rs, Focused(false)),
       // поэтому потеря фокуса и есть скрытие.
       getCurrentWindow().onFocusChanged(({ payload: focused }) => {
@@ -1022,6 +1255,9 @@
    */
   function onHidden() {
     visible = false
+    // Редактор закрывается и дописывает правку.
+    open = null
+    noteKey++
     search.cancel()
     // Ответы на запросы, начатые до скрытия, уже не к месту: следующий показ
     // перечитает список заново.
@@ -1042,7 +1278,7 @@
 
 <svelte:window onkeydown={onKey} />
 
-<div class="frame" class:left={preview?.side === 'left'}>
+<div class="frame" class:left={(tab === 'notes' ? noteSide : preview?.side) === 'left'}>
   <section class="list-pane">
     <label class="search">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>
@@ -1050,15 +1286,21 @@
         bind:this={input}
         bind:value={query}
         oninput={search}
-        placeholder={t('Найти в буфере')}
+        placeholder={tab === 'notes' ? t('Найти в заметках') : t('Найти в буфере')}
         spellcheck="false"
-        aria-label={t('Поиск по истории')}
+        aria-label={tab === 'notes' ? t('Поиск по заметкам') : t('Поиск по истории')}
       />
     </label>
 
     <div class="tabs" role="tablist">
-      <button role="tab" aria-selected={tab === 'all'} onclick={() => { tab = 'all'; reload() }}>{t('История')}</button>
-      <button role="tab" aria-selected={tab === 'pinned'} onclick={() => { tab = 'pinned'; reload() }}>{t('Закреплённое')}</button>
+      <button role="tab" aria-selected={tab === 'all'} onclick={() => goTab('all')}>{t('История')}</button>
+      <button role="tab" aria-selected={tab === 'pinned'} onclick={() => goTab('pinned')}>{t('Закреплённое')}</button>
+      <button role="tab" aria-selected={tab === 'notes'} onclick={() => goTab('notes')}>{t('Заметки')}</button>
+      {#if tab === 'notes'}
+        <button class="new" title={t('Новая заметка (Ctrl+N)')} onclick={() => newNote()}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>{t('Новая')}
+        </button>
+      {:else}
       <span class="kinds" role="group" aria-label={t('Тип записей')}>
         {#each kinds as k (k.id)}
           <button
@@ -1072,6 +1314,7 @@
           </button>
         {/each}
       </span>
+      {/if}
     </div>
 
     {#if error}
@@ -1084,7 +1327,22 @@
       </div>
     {/if}
 
-    {#if items.length === 0}
+    {#if tab === 'notes'}
+      {#if notes.length === 0}
+        <div class="empty">
+          <p>{query ? t('Ничего не нашлось по «{query}»', { query }) : t('Здесь появятся ваши заметки. Они видны на всех устройствах группы')}</p>
+        </div>
+      {:else}
+        <NoteRows
+          rows={notes}
+          more={moreNotes}
+          selected={open?.id ?? null}
+          onselect={(id) => openNote(id)}
+          onopen={() => noteEditor?.focus()}
+          onmenu={(id, x, y) => openNote(id).then(() => askNoteRemove(id, { x, y }))}
+        />
+      {/if}
+    {:else if items.length === 0}
       <div class="empty">
         {#if query}
           <p>{t('Ничего не нашлось по «{query}»', { query })}</p>
@@ -1131,6 +1389,13 @@
     {/if}
 
     <footer class="hints">
+      {#if info}
+      <span role="status">{info}</span>
+      {:else if tab === 'notes'}
+      <span><kbd>↵</kbd> {t('править')}</span>
+      <span><kbd>{keys('Ctrl N')}</kbd> {t('новая')}</span>
+      {#if open?.id}<span><kbd>{isMac ? '⌘⌫' : 'Del'}</kbd> {t('удалить')}</span>{/if}
+      {:else}
       <span><kbd>↵</kbd> {canPaste ? t('вставить') : t('в буфер')}</span>
       <span><kbd>␣</kbd> {t('просмотр')}</span>
       {#if editable(current)}
@@ -1141,10 +1406,33 @@
         <span><kbd>{keys('Ctrl P')}</kbd> {t('закрепить')}</span>
       {/if}
       <span><kbd>{isMac ? '⌘⌫' : 'Del'}</kbd> {t('удалить')}</span>
+      {/if}
     </footer>
   </section>
 
-  {#if preview}
+  {#if tab === 'notes'}
+    <section class="preview-pane" aria-label={t('Заметка')}>
+      {#if open}
+        {#key open.key}
+          <NoteEditor
+            bind:this={noteEditor}
+            note={open.note}
+            autofocus={open.focus}
+            onclip={pasteClip}
+            oncreated={(id) => {
+              if (open) open = { ...open, id }
+              lastNote = id
+              void loadNotes()
+            }}
+            ongone={noteGone}
+            onescape={() => input?.focus()}
+            ondetach={detach}
+            onremove={(el) => askNoteRemove(open?.id, below(el))}
+          />
+        {/key}
+      {/if}
+    </section>
+  {:else if preview}
     <section class="preview-pane" aria-label={t('Предпросмотр')}>
       {#if canNote(preview.entry)}
         {@const pe = preview.entry}
@@ -1301,7 +1589,7 @@
 </div>
 
 {#if menu}
-  {@const m = menu.entry}
+  {@const m = menu.entry!}
   <!-- Подложка ловит клик мимо меню: он только закрывает меню. -->
   <div
     class="menu-backdrop"
@@ -1316,13 +1604,30 @@
     class="menu"
     role="menu"
     tabindex="-1"
-    aria-label={menu.kind === 'delete' ? t('Убрать закреплённую запись') : menu.kind === 'pin' ? t('Закрепить и залить') : undefined}
+    aria-label={menu.kind === 'note-delete' ? t('Удалить заметку') : menu.kind.startsWith('note') ? t('В заметку') : menu.kind === 'delete' ? t('Убрать закреплённую запись') : menu.kind === 'pin' ? t('Закрепить и залить') : undefined}
     bind:this={menuEl}
     style:left="{menu.x}px"
     style:top="{menu.y}px"
     onkeydown={menuKey}
   >
-    {#if menu.kind === 'pin'}
+    {#if menu.kind === 'note-delete'}
+      {@const id = menu.note!}
+      <p class="menu-head">{t('Удалить заметку на всех устройствах группы?')}</p>
+      <button role="menuitem" class="danger" onclick={() => removeNote(id)}>{t('Удалить')}</button>
+      <button role="menuitem" onclick={closeMenu}>{t('Оставить')}</button>
+    {:else if menu.kind === 'note'}
+      <p class="menu-head">{t('В заметку')}</p>
+      <button role="menuitem" onclick={() => addToNote(m, null)}>{t('Новая заметка')}</button>
+      {#if recent.length}<hr />{/if}
+      {#each recent as n (n.id)}
+        <button role="menuitem" onclick={() => addToNote(m, n.id)}><span class="cut">{plain(n.title) || t('Пустая заметка')}</span></button>
+      {/each}
+    {:else if menu.kind === 'note-ask'}
+      {@const note = menu.note}
+      <p class="menu-head wrap">{t('Эта запись не уходит на другие устройства, а заметка видна всей группе.')}</p>
+      <button role="menuitem" onclick={() => addToNote(m, note, true)}>{t('Всё равно добавить')}</button>
+      <button role="menuitem" onclick={closeMenu}>{t('Не добавлять')}</button>
+    {:else if menu.kind === 'pin'}
       <!-- Закреп заливает файлы в хранилище группы: большие — только с согласия. -->
       <p class="menu-head">{t('Закрепить и залить {size} в хранилище?', { size: bytesLabel(pinBytes) })}</p>
       <button role="menuitem" class="choice" onclick={() => confirmPin(m)}>
@@ -1353,6 +1658,9 @@
     {/if}
     {#if m.kind === 'files' && m.files[0]?.local_path}
       <button role="menuitem" onclick={() => act((e) => showInFolder(e.files[0]))}>{t('Показать в папке')}</button>
+    {/if}
+    {#if m.kind === 'text'}
+      <button role="menuitem" onclick={pickNote}>{t('В заметку')}<kbd>›</kbd></button>
     {/if}
     <button role="menuitem" onclick={() => act((e) => togglePin(e))}>{m.pinned ? t('Открепить') : t('Закрепить')}<kbd>{keys('Ctrl P')}</kbd></button>
     {#if canNote(m)}
@@ -1409,6 +1717,15 @@
   }
   .menu kbd {
     color: var(--c-muted);
+  }
+  .menu .cut {
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .menu-head.wrap {
+    max-width: 240px;
   }
   .menu-head {
     margin: 2px 10px 4px;
@@ -1510,7 +1827,9 @@
   }
   .tabs {
     display: flex;
-    gap: var(--space-4);
+    /* В самом узком окне (320 px) значки типа уходят на вторую строку. */
+    flex-wrap: wrap;
+    gap: 6px 14px;
     padding: var(--space-3) var(--space-1) var(--space-2);
   }
   .tabs button {
@@ -1526,6 +1845,27 @@
   .tabs button[aria-selected='true'] {
     color: var(--c-text);
     border-bottom-color: var(--c-accent);
+  }
+  .tabs .new {
+    margin: -3px 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 6px 2px 4px;
+    border: 0;
+    border-radius: var(--radius-s);
+    color: var(--c-text);
+  }
+  .tabs .new:hover {
+    background: var(--c-hover);
+  }
+  .new svg {
+    width: 16px;
+    height: 16px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
   }
   /* Фильтр по типу — значками справа от вкладок, чтобы не съедать высоту. */
   .kinds {

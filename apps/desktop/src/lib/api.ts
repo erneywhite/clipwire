@@ -1,5 +1,7 @@
 // Типизированные обёртки над командами Rust.
 import { invoke } from '@tauri-apps/api/core'
+import type { Line } from '../notes/lines'
+import type { Note } from '../notes/sync'
 
 export type Theme = 'graphite' | 'paper' | 'signal'
 export type Mode = 'system' | 'light' | 'dark'
@@ -18,6 +20,8 @@ export interface Settings {
   popup_width: number
   popup_height: number
   popup_hotkey: string
+  /** Общесистемное сочетание «Новая заметка»; пусто — не назначено. */
+  note_hotkey: string
   sound_on_receive: boolean
   /** Звук при вставке из окна Clipwire. */
   sound_on_paste: boolean
@@ -616,6 +620,27 @@ export interface AiLogEntry {
   count: number
 }
 
+/** Что показать в открытом окне вставки (`popup://opened`). */
+export interface Opened {
+  /** Вкладка «Заметки»; иначе история. */
+  note: boolean
+  /** Какая заметка; null — новая. */
+  id: string | null
+}
+
+/** Заметка в списке (`notes_list`). */
+export interface NoteRow {
+  id: string
+  title: string
+  excerpt: string
+  /** Сделано пунктов и всего. */
+  done: number
+  total: number
+  /** Кто правил последним; пусто — это устройство. */
+  device: string
+  at_ms: number
+}
+
 export const api = {  settings: () => invoke<Settings>('get_settings'),
   exclusionDefaults: () => invoke<ExclusionRule[]>('exclusion_defaults'),
   saveSettings: (settings: Settings) => invoke<void>('save_settings', { settings }),
@@ -636,6 +661,8 @@ export const api = {  settings: () => invoke<Settings>('get_settings'),
   /** Del на закрепе. Отказ сервера по квоте приходит событием clipwire://pin-failed (строка). */
   deletePinned: (id: string, mode: PinnedDelete) => invoke<void>('history_delete_pinned', { id, mode }),
   remove: (id: string) => invoke<void>('history_delete', { id }),
+  /** Сколько записей удалится с таким сроком хранения. */
+  historyExpired: (retention: Retention) => invoke<number>('history_expired', { retention }),
   clear: (keepPinned: boolean) => invoke<void>('history_clear', { keepPinned }),
   /** `files` — номера файлов записи, если вставить нужно только часть. */
   paste: (id: string, intoActive?: boolean, plain?: boolean, files?: number[]) =>
@@ -645,6 +672,22 @@ export const api = {  settings: () => invoke<Settings>('get_settings'),
   openAccessibilitySettings: () => invoke<void>('open_accessibility_settings'),
   update: (id: string, text: string) => invoke<void>('history_update', { id, text }),
   preview: (open: boolean) => invoke<'left' | 'right'>('popup_preview', { open }),
+  notesList: (query: string) => invoke<{ rows: NoteRow[]; more: boolean }>('notes_list', { query }),
+  noteGet: (id: string) => invoke<Note | null>('note_get', { id }),
+  /** `seen` — строки, с которых начата правка; null в ответе — заметку удалили. */
+  noteSave: (id: string | null, seen: Line[], lines: Line[]) => invoke<Note | null>('note_save', { id, seen, lines }),
+  noteDelete: (id: string) => invoke<void>('note_delete', { id }),
+  /** Запись истории в заметку (null — в новую); false — запись «только здесь», нужно согласие. */
+  noteAddEntry: (note: string | null, entryId: string, confirmed: boolean) =>
+    invoke<boolean>('note_add_entry', { note, entryId, confirmed }),
+  /** Последний скопированный текст строкой заметки. */
+  /** `have` — программы, значок которых в заметке уже есть. */
+  noteClip: (have: string[]) => invoke<{ line: Line; local_only: boolean }>('note_clip', { have }),
+  noteCopy: (text: string) => invoke<void>('note_copy', { text }),
+  noteDetach: (id: string) => invoke<void>('note_detach', { id }),
+  noteOpen: (id: string) => invoke<void>('note_open', { id }),
+  /** Окно подписалось на `popup://opened`; в ответе — показ, который оно пропустило. */
+  popupReady: () => invoke<Opened | null>('popup_ready'),
   hidePopup: () => invoke<void>('popup_hide'),
   sizePreview: (width: number, height: number) => invoke<void>('size_preview', { width, height }),
   sizePreviewHide: () => invoke<void>('size_preview_hide'),

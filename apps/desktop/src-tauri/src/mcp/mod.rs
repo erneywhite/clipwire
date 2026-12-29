@@ -358,22 +358,31 @@ fn bridge_args(home: Option<std::path::PathBuf>) -> Vec<String> {
 /// Клиент — имя и программа (`None` — без программы).
 #[tauri::command]
 pub async fn ai_client_access(
+    window: tauri::WebviewWindow,
     app: AppHandle,
     name: String,
     program: Option<String>,
     access: AiAccess,
-) {
+) -> Result<(), String> {
+    crate::admin::only_settings(&window)?;
     let _ = tauri::async_runtime::spawn_blocking(move || {
         update_settings(&app, |ai| {
             set_client_access(ai, &name, program.as_deref(), access)
         });
     })
     .await;
+    Ok(())
 }
 
 /// Забыть клиента: при следующем обращении его спросят заново.
 #[tauri::command]
-pub async fn ai_client_remove(app: AppHandle, name: String, program: Option<String>) {
+pub async fn ai_client_remove(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    name: String,
+    program: Option<String>,
+) -> Result<(), String> {
+    crate::admin::only_settings(&window)?;
     let _ = tauri::async_runtime::spawn_blocking(move || {
         update_settings(&app, |ai| {
             ai.clients.retain(|c| {
@@ -382,6 +391,7 @@ pub async fn ai_client_remove(app: AppHandle, name: String, program: Option<Stri
         });
     })
     .await;
+    Ok(())
 }
 
 /// Доступ клиента `name` из программы `program`; клиента, которого нет (его
@@ -402,9 +412,21 @@ pub fn consent_pending(consent: tauri::State<'_, ConsentState>) -> Option<Consen
 }
 
 #[tauri::command]
-pub fn consent_answer(app: AppHandle, id: String, choice: Choice) {
+pub fn consent_answer(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    id: String,
+    choice: Choice,
+) -> Result<(), String> {
+    // Разрешает доступ только само окно вопроса: остальные показывают чужое
+    // содержимое (см. `admin::only_settings`).
+    if window.label() != CONSENT_WINDOW {
+        tracing::warn!(window = window.label(), "ответ на вопрос ИИ не из его окна");
+        return Err(clipwire_agent::i18n::tr("Ответить можно только в окне вопроса").into());
+    }
     let any = app.state::<ConsentState>().answer(&id, choice);
     consent_changed(&app, any);
+    Ok(())
 }
 
 #[tauri::command]
@@ -421,7 +443,8 @@ pub async fn ai_log(app: AppHandle, limit: usize) -> Vec<AiLogEntry> {
 }
 
 #[tauri::command]
-pub fn ai_log_clear(app: AppHandle) -> Result<(), String> {
+pub fn ai_log_clear(window: tauri::WebviewWindow, app: AppHandle) -> Result<(), String> {
+    crate::admin::only_settings(&window)?;
     app.state::<AppState>()
         .history
         .lock()

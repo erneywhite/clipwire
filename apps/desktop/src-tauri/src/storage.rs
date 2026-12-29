@@ -383,7 +383,12 @@ pub fn storage_get(app: AppHandle) -> CmdResult<StorageDto> {
 /// Сохранить настройки: они уходят на сервер зашифрованными и оттуда на
 /// остальные устройства группы.
 #[tauri::command]
-pub async fn storage_save(app: AppHandle, form: StorageForm) -> CmdResult<StorageDto> {
+pub async fn storage_save(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    form: StorageForm,
+) -> CmdResult<StorageDto> {
+    crate::admin::only_settings(&window)?;
     let ctl = controller(&app)?;
     let storage = from_form(&form, &ctl.config_for_form().storage)?;
     ctl.save(storage, form.file_ttl_hours).await?;
@@ -409,7 +414,12 @@ fn probe_dto(r: Result<Probe, StoreError>) -> ProbeDto {
 
 /// «Проверить подключение»: записать, прочитать и удалить пробный объект.
 #[tauri::command]
-pub async fn storage_probe(app: AppHandle, form: StorageForm) -> CmdResult<ProbeDto> {
+pub async fn storage_probe(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    form: StorageForm,
+) -> CmdResult<ProbeDto> {
+    crate::admin::only_settings(&window)?;
     let ctl = controller(&app)?;
     let storage = from_form(&form, &ctl.config_for_form().storage)?;
     Ok(probe_dto(ctl.probe(&storage).await))

@@ -21,11 +21,13 @@ mod deletes;
 mod devices;
 mod groups;
 mod invites;
+mod notes;
 mod pins;
 pub use admin::{Create, PENDING_KEEP};
 pub use devices::{RekeyLimits, RekeyOutcome, Rotation};
 pub use groups::DeleteOutcome;
 pub use invites::{INVITE_KEEP, InviteCheck, MAX_ACTIVE_INVITES};
+pub use notes::{NOTE_DELETED_KEEP, NoteOutcome, NoteQuota, NoteWrite};
 pub use pins::{
     BLOB_REF_OVERHEAD as PIN_BLOB_REF_OVERHEAD, PIN_UNPINNED_KEEP, PinOutcome, PinQuota, PinWrite,
     RECORD_OVERHEAD as PIN_RECORD_OVERHEAD,
@@ -130,11 +132,12 @@ const IDLE_GROUP: &str = "NOT EXISTS (SELECT 1 FROM devices AS d
      AND NOT EXISTS (SELECT 1 FROM items AS i WHERE i.group_id = g.group_id)
      AND NOT EXISTS (SELECT 1 FROM blobs AS b WHERE b.group_id = g.group_id)
      AND NOT EXISTS (SELECT 1 FROM pins AS p WHERE p.group_id = g.group_id AND p.pinned = 1)
+     AND NOT EXISTS (SELECT 1 FROM notes AS n WHERE n.group_id = g.group_id AND n.live = 1)
      AND g.rotated_ms IS NULL AND g.idle_ms IS NULL AND g.pending_by IS NULL";
 
 /// Таблицы с данными группы, которые чистятся, когда от группы остаётся
 /// только строка (надгробие, заброшенная группа).
-const GROUP_TABLES: [&str; 10] = [
+const GROUP_TABLES: [&str; 11] = [
     "rekeys",
     "group_admins",
     "cards",
@@ -145,6 +148,7 @@ const GROUP_TABLES: [&str; 10] = [
     "deletes",
     "pins",
     "pin_blobs",
+    "notes",
 ];
 
 /// У какой группы удалить самый старый элемент, когда история всех групп
@@ -291,6 +295,7 @@ impl Store {
         config::migrate(&conn)?;
         deletes::migrate(&conn)?;
         pins::migrate(&conn)?;
+        notes::migrate(&conn)?;
         groups::migrate(&conn)?;
         invites::migrate(&conn)?;
         Ok(Self {

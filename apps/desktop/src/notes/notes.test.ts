@@ -1,0 +1,289 @@
+/// <reference types="node" />
+// Заметки: разметка, правки в редакторе, сохранение. Запуск:
+// node src/notes/notes.test.ts, как остальные *.test.ts.
+import { strict as assert } from 'node:assert'
+import { AllSelection, TextSelection, type Command, type EditorState } from 'prosemirror-state'
+import { KIND, newLine, NOTE_ROOM, noteSize, sameLines, type Line } from './lines.ts'
+import { inline, parse, plain, serialize } from './md.ts'
+import { addClip, copyText, createState, pasteText, replaceDoc, toLines, toggleTask, typeBox } from './model.ts'
+import { NoteSync, type Note, type NoteView } from './sync.ts'
+
+const ln = (id: string, text: string, kind: number = KIND.text, done = false): Line => ({
+  ...newLine(kind, text),
+  id,
+  done,
+})
+const brief = (s: EditorState | Line[]) =>
+  (Array.isArray(s) ? s : toLines(s.doc)).map((l) => `${'-.#'[l.kind] ?? '?'}${l.done ? 'x' : ''}${l.text}`)
+
+// ── Markdown ──
+assert.deepEqual(
+  inline('см. `a b` и **важно**: https://x.org/a.').map((t) => [t.kind, t.from, t.to, t.href]),
+  [['code', 4, 9, undefined], ['bold', 12, 21, undefined], ['link', 23, 38, 'https://x.org/a']],
+)
+assert.equal(plain('**Дела** и `код`, [сайт](https://x.org)'), 'Дела и код, сайт')
+assert.equal(plain('2 ** 3 ** 4, `, []'), '2 ** 3 ** 4, `, []')
+assert.equal(inline('[x](javascript:alert(1))').length, 0, 'ссылки только http(s)')
+const md = 'Дела\n- [x] раз\n- [ ] два\n```\na\n\n  b\n```\n'
+assert.deepEqual(brief(parse(md)), ['-Дела', '.xраз', '.два', '#a\n\n  b'])
+assert.equal(serialize(parse(md)), md.trimEnd())
+const fenced = [ln('1', 'текст\n```\nещё', KIND.clip)]
+assert.deepEqual(brief(parse(serialize(fenced))), brief(fenced), 'блок с ``` внутри')
+assert.deepEqual(brief(parse('```\nне закрыт')), ['-```', '-не закрыт'])
+
+// ── Редактор ──
+const labels = { link: '', conflict: () => '', clear: '' }
+const open = (...l: Line[]) => createState(l, labels)
+const at = (s: EditorState, row: number, off: number) => {
+  let pos = 1 + off
+  for (let i = 0; i < row; i++) pos += s.doc.child(i).nodeSize
+  return s.apply(s.tr.setSelection(TextSelection.create(s.doc, pos)))
+}
+const run = (s: EditorState, cmd: Command) => {
+  let out = s
+  cmd(s, (tr) => (out = s.applyTransaction(tr).state))
+  return out
+}
+const key = (s: EditorState, name: string, altKey = false) => {
+  let out = s
+  const view = { state: s, dispatch: (tr: never) => (out = out.applyTransaction(tr).state), endOfTextblock: () => true }
+  const ev = { key: name, keyCode: 0, ctrlKey: false, altKey, metaKey: false, shiftKey: false }
+  for (const p of s.plugins) if (p.props.handleKeyDown?.call(p, view as never, ev as never)) break
+  return out
+}
+const idsOf = (s: EditorState) => toLines(s.doc).map((l) => l.id)
+
+let s = at(open(ln('a', 'раздва', KIND.task, true), ln('b', 'три')), 0, 3)
+s = key(s, 'Enter')
+assert.deepEqual(brief(s), ['.xраз', '.два', '-три'], 'новый пункт без галки')
+assert.equal(idsOf(s)[0], 'a')
+assert.equal(new Set(idsOf(s)).size, 3)
+// Enter в начале: текст остаётся со своим id.
+s = key(at(open(ln('a', 'раз', KIND.task, true)), 0, 0), 'Enter')
+assert.deepEqual(brief(s), ['.', '.xраз'])
+assert.equal(idsOf(s)[1], 'a')
+// Пустой пункт заканчивает список, Backspace в начале снимает пункт.
+assert.deepEqual(brief(key(open(ln('a', '', KIND.task)), 'Enter')), ['-'])
+assert.deepEqual(brief(key(at(open(ln('a', 'x', KIND.task)), 0, 0), 'Backspace')), ['-x'])
+// «[]» и пробел.
+for (const [text, want] of [['[]', '.'], ['- [ ]', '.'], ['[x]', '.x']]) {
+  const b = open(ln('a', text))
+  const done = b.apply(typeBox(b, ' ')!)
+  assert.deepEqual([brief(done), idsOf(done)], [[want], ['a']])
+}
+assert.equal(typeBox(open(ln('a', 'см. []')), ' '), null)
+assert.equal(typeBox(open(ln('a', '[] x')), 'y'), null)
+s = open(ln('a', ''))
+assert.deepEqual(brief(s.apply(typeBox(s, '[] раз')!)), ['.раз'])
+// Блок кода: ``` и Enter, выход двумя пустыми строками.
+s = key(open(ln('a', '```')), 'Enter')
+assert.deepEqual([brief(s), idsOf(s)], [['#'], ['a']])
+s = s.apply(s.tr.insertText('ls'))
+s = key(key(s, 'Enter'), 'Enter')
+assert.deepEqual(brief(s), ['#ls\n\n'])
+assert.deepEqual(brief(key(s, 'Enter')), ['#ls', '-'])
+// Вставка текста: строками, внутрь блока — как есть.
+s = at(open(ln('a', 'началоконец')), 0, 6)
+s = s.applyTransaction(pasteText(s, ' раз\r\n- [ ] два\n')).state
+assert.deepEqual(brief(s).slice(0, 2), ['-начало раз', '.два'])
+assert.equal(brief(s).join('').includes('конец'), true)
+assert.equal(new Set(idsOf(s)).size, idsOf(s).length)
+s = open(ln('a', 'x', KIND.clip))
+assert.deepEqual(brief(s.apply(pasteText(s, '\n- [ ] y'))), ['#x\n- [ ] y'])
+// Копирование: кусок строки — текстом, несколько строк — разметкой.
+s = open(ln('a', 'раз', KIND.task), ln('b', 'два'))
+assert.equal(copyText(s.doc.slice(1, 3)), 'ра')
+assert.equal(copyText(s.doc.slice(1, s.doc.content.size - 1)), '- [ ] раз\nдва')
+// «Пункт» туда и обратно, id прежние.
+s = run(open(ln('a', 'раз')), toggleTask)
+assert.deepEqual([brief(s), idsOf(s)], [['.раз'], ['a']])
+assert.deepEqual(brief(run(s, toggleTask)), ['-раз'])
+// «Из буфера» на пустой строке встаёт вместо неё, ниже есть куда писать.
+s = open(ln('a', 'Дела'), ln('b', ''))
+assert.deepEqual(brief(s.apply(addClip(s, ln('c', 'ls', KIND.clip)))), ['-Дела', '#ls', '-'])
+// Посреди заметки курсор остаётся рядом со вставкой.
+s = at(open(ln('a', 'раз'), ln('b', 'два'), ln('c', 'три')), 0, 3)
+s = s.apply(addClip(s, ln('x', 'ls', KIND.clip)))
+assert.deepEqual([brief(s), s.selection.$from.index(0)], [['-раз', '#ls', '-два', '-три'], 2])
+// Блок — единственная или последняя строка: под него и над ним есть выход.
+const only = open(ln('a', 'x\ny', KIND.clip))
+for (const k of ['ArrowDown', 'ArrowRight']) {
+  const n = key(only, k)
+  assert.deepEqual([brief(n), n.selection.$from.index(0)], [['#x\ny', '-'], 1], k)
+  assert.deepEqual(brief(key(n, k)), brief(n), 'вторая строка не заводится')
+}
+assert.deepEqual(brief(key(at(only, 0, 1), 'ArrowRight')), ['#x\ny'])
+for (const k of ['ArrowUp', 'Enter']) {
+  const n = key(at(only, 0, 0), k)
+  assert.deepEqual([brief(n), n.selection.$from.index(0)], [['-', '#x\ny'], 0], k)
+}
+assert.deepEqual(brief(run(only, toggleTask)), ['#x\ny', '.'])
+s = open(ln('a', ''))
+assert.deepEqual(brief(s.apply(pasteText(s, '```\nls\n```'))).slice(-2), ['#ls', '-'])
+// Backspace и Delete на границе не вливают блок в соседа.
+for (const [a, b] of [[KIND.text, KIND.clip], [KIND.clip, KIND.text], [KIND.clip, KIND.clip], [KIND.task, KIND.clip]]) {
+  const two = open(ln('a', 'x\ny'.slice(0, a === KIND.clip ? 3 : 1), a), ln('b', b === KIND.clip ? 'p\nq' : 'p', b))
+  assert.deepEqual(brief(key(at(two, 1, 0), 'Backspace')), brief(two))
+  assert.deepEqual(brief(key(at(two, 0, two.doc.child(0).content.size), 'Delete')), brief(two))
+}
+assert.deepEqual(brief(key(open(ln('a', 'x', KIND.clip), ln('b', '')), 'Backspace')), ['#x'])
+assert.deepEqual(brief(key(at(open(ln('b', ''), ln('a', 'x', KIND.clip)), 1, 0), 'Backspace')), ['#x'])
+// Хвост блока после удаления выделенного — отдельные строки, а не одна с переводами.
+s = open(ln('a', 'раз'), ln('b', 'a\nb\nc', KIND.clip))
+s = s.apply(s.tr.setSelection(TextSelection.create(s.doc, 2, 8)))
+s = s.applyTransaction(s.tr.deleteSelection()).state
+assert.deepEqual(brief(s), ['-рb', '-c'])
+assert.equal(new Set(idsOf(s)).size, 2)
+// Незнакомый вид бывает и многострочным: правка рядом его не режет.
+s = at(open(ln('a', 'x\ny', 77), ln('b', 'z')), 1, 1)
+s = s.applyTransaction(s.tr.insertText('!')).state
+assert.deepEqual(toLines(s.doc).map((l) => [l.kind, l.text]), [[77, 'x\ny'], [0, 'z!']])
+// Удаление по слову (Option на macOS) карточку тоже не склеивает.
+s = at(open(ln('a', 'раз'), ln('b', 'p\nq', KIND.clip)), 1, 0)
+assert.deepEqual(brief(key(s, 'Backspace', true)), ['-раз', '#p\nq'])
+// Вставка строк в начало заметки, которая кончается карточкой.
+s = at(open(ln('a', 'раз'), ln('b', 'два'), ln('c', 'x', KIND.clip)), 0, 3)
+s = s.applyTransaction(pasteText(s, 'one\ntwo')).state
+assert.deepEqual([brief(s), s.selection.$from.index(0)], [['-разone', '-two', '-два', '#x'], 1])
+// Выделено всё (Ctrl+A).
+const all = (...l: Line[]) => {
+  const t = open(...l)
+  return t.apply(t.tr.setSelection(new AllSelection(t.doc)))
+}
+s = all(ln('a', 'раз'), ln('b', 'x', KIND.clip))
+assert.deepEqual(brief(s.apply(addClip(s, ln('c', 'ls', KIND.clip)))), ['-раз', '#x', '#ls', '-'])
+assert.deepEqual(brief(run(all(ln('a', 'x', KIND.clip)), toggleTask)), ['#x', '.'])
+assert.deepEqual(brief(key(s, 'Enter')), ['-'])
+assert.deepEqual(brief(key(s, 'Backspace')).join(''), '-')
+assert.deepEqual(brief(s.applyTransaction(pasteText(s, 'новое')).state), ['-новое'])
+assert.deepEqual(brief(s.applyTransaction(pasteText(s, 'раз\nдва')).state), ['-раз', '-два'])
+// Незнакомый вид и метки не теряются.
+const alien = { ...ln('a', 'x', 77, true), ext: 'AAA=' }
+assert.ok(sameLines(toLines(open(alien).doc), [alien]))
+// Чужая версия меняет только своё место: курсор стоит, отмена своей правки жива.
+s = at(open(ln('a', 'раз'), ln('b', 'два')), 1, 3)
+s = s.apply(s.tr.insertText('!'))
+s = s.apply(replaceDoc(s, [ln('n', 'новая'), ln('a', 'раз'), ln('b', 'два!')])!)
+assert.deepEqual(brief(s), ['-новая', '-раз', '-два!'])
+assert.equal(s.selection.$from.parent.textContent, 'два!')
+assert.equal(replaceDoc(s, toLines(s.doc)), null)
+for (const [x, y] of [['аа', 'ааа'], ['ааа', 'аа'], ['', 'а']]) {
+  const t = open(ln('a', x))
+  assert.deepEqual(brief(t.apply(replaceDoc(t, [ln('a', y)])!)), [`-${y}`])
+}
+
+// ── Сохранение ──
+class Fake implements NoteView {
+  lines: Line[] = [ln('a', '')]
+  states: string[] = []
+  id: string | null = null
+  isGone = false
+  read = () => this.lines
+  apply = (l: Line[]) => void (this.lines = l)
+  created = (id: string) => void (this.id = id)
+  gone = () => void (this.isGone = true)
+  state = (x: string) => void this.states.push(x)
+}
+const calls: [string | null, string[], string[]][] = []
+let reply: (l: Line[]) => Note | null = (lines) => ({ id: 'n', lines, synced: false })
+let during = () => {}
+let removed = 0
+const api = {
+  get: async () => reply([ln('a', 'с диска')]),
+  save: async (id: string | null, seen: Line[], lines: Line[]) => {
+    calls.push([id, brief(seen), brief(lines)])
+    const f = during
+    during = () => {}
+    f()
+    return reply(lines)
+  },
+  remove: async () => void removed++,
+}
+const v = new Fake()
+const sync = new NoteSync(api, v, null)
+sync.edited()
+await sync.flush()
+assert.equal(calls.length, 0, 'пустая новая заметка не создаётся')
+v.lines = [ln('a', 'раз')]
+sync.edited()
+await sync.flush()
+assert.deepEqual([calls.pop(), v.id, v.states.at(-1)], [[null, [], ['-раз']], 'n', 'local'])
+// Пока идёт сохранение, пишут дальше, и в ответе чужая правка: свой текст в
+// редакторе не трогается, следующее сохранение считает от отправленного.
+v.lines = [ln('a', 'раз два')]
+during = () => {
+  v.lines = [ln('a', 'раз два три')]
+  sync.edited()
+  reply = (lines) => ({ id: 'n', lines, synced: true })
+}
+const foreign = ln('z', 'чужая')
+reply = (lines) => ({ id: 'n', lines: [...lines, foreign], synced: false })
+const first = reply
+during = ((f) => () => {
+  f()
+  const next = reply
+  reply = (l) => {
+    reply = next
+    return first(l)
+  }
+})(during)
+sync.edited()
+await sync.flush()
+assert.deepEqual(calls.splice(0), [
+  ['n', ['-раз'], ['-раз два']],
+  ['n', ['-раз два'], ['-раз два три']],
+])
+assert.deepEqual([brief(v.lines), v.states.at(-1)], [['-раз два три'], 'synced'])
+// Чужая правка без своих — показывается; ошибка не теряет текст.
+await sync.refresh()
+assert.deepEqual(brief(v.lines), ['-с диска'])
+reply = () => {
+  throw new Error('диск')
+}
+v.lines = [ln('a', 'важное')]
+sync.edited()
+await sync.flush()
+assert.deepEqual([v.states.at(-1), brief(v.lines)], ['error', ['-важное']])
+reply = (lines) => ({ id: 'n', lines, synced: true })
+await sync.flush()
+assert.deepEqual(calls.at(-1)![2], ['-важное'], 'повтор после ошибки')
+// Закрытие дописывает последнюю правку; опустевшая заметка удаляется.
+v.lines = [ln('a', ' ')]
+sync.edited()
+await sync.close()
+assert.deepEqual([calls.at(-1)![2], removed], [['- '], 1])
+reply = () => null
+const g = new Fake()
+await new NoteSync(api, g, { id: 'n', lines: [], synced: true }).refresh()
+assert.ok(g.isGone)
+// Не записалось до закрытия: открытая снова заметка начинает с набранного.
+reply = () => {
+  throw new Error('диск')
+}
+const lost = new Fake()
+lost.lines = [ln('a', 'было')]
+const s1 = new NoteSync(api, lost, { id: 'd', lines: [ln('a', 'было')], synced: true })
+lost.lines = [ln('a', 'стало')]
+s1.edited()
+await s1.flush()
+assert.ok(s1.unsaved)
+await s1.close()
+reply = (lines) => ({ id: 'd', lines, synced: true })
+const again = new Fake()
+const s2 = new NoteSync(api, again, { id: 'd', lines: [ln('a', 'было')], synced: true })
+assert.deepEqual(brief(again.lines), ['-стало'])
+await s2.flush()
+assert.deepEqual([calls.at(-1), s2.unsaved], [['d', ['-было'], ['-стало']], false])
+const third = new Fake()
+new NoteSync(api, third, { id: 'd', lines: [], synced: true })
+assert.deepEqual(brief(third.lines), brief(new Fake().lines), 'черновик используется один раз')
+
+// Размер — по байтам UTF-8, с метками; длинная строка не размечается.
+assert.equal(noteSize([{ ...ln('a', 'яя'), ext: 'AAAA' }]), 4 + 3 + 24)
+assert.ok(NOTE_ROOM < 256 * 1024)
+const t0 = performance.now()
+assert.deepEqual(inline('['.repeat(30_000)), [])
+inline('**a '.repeat(1000))
+assert.ok(performance.now() - t0 < 200, 'разбор длинной строки не тормозит')
+
+console.log('заметки: всё прошло')

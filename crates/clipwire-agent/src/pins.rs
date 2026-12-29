@@ -198,6 +198,17 @@ impl Book {
         !self.all(hash).is_empty()
     }
 
+    /// Закреп остался только здесь (сервер отказал, запись не отправляется):
+    /// забыть снятые закрепы этого содержимого. Иначе [`Book::known`]
+    /// принимал бы свой закреп за снятый в группе. `rev` остаётся.
+    pub fn keep_here(&mut self, hash: &[u8; 32]) {
+        for r in self.records.values_mut().filter(|r| !r.pinned) {
+            if r.state.as_ref().is_some_and(|s| s.hash == *hash) {
+                r.state = None;
+            }
+        }
+    }
+
     fn state(&self, id: &PinId) -> Option<&PinState> {
         self.records.get(id).and_then(|r| r.state.as_ref())
     }

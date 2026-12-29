@@ -752,6 +752,9 @@ async fn several_admins_and_rekey() -> Result<()> {
             .map_err(anyhow::Error::msg)?,
         vec![ad, bd]
     );
+    // Список идёт по времени назначения с точностью до миллисекунды: два
+    // назначения в одну и ту же встали бы по id.
+    tokio::time::sleep(Duration::from_millis(5)).await;
     assert_eq!(
         b.ctl
             .grant_group_admin(cd)

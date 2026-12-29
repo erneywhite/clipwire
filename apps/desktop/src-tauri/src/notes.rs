@@ -1,0 +1,722 @@
+//! Заметки в интерфейсе: команды вкладки «Заметки» и откреплённые окна.
+//!
+//! Хранением, слиянием и обменом занимается `clipwire_agent::notes`. Здесь
+//! заметка превращается в строки для редактора и обратно. Незнакомые метки
+//! строк ходят через редактор непрозрачной строкой `ext`: правка старой
+//! версией программы не должна их стереть.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use clipwire_agent::history::is_local_only;
+use clipwire_agent::i18n::{tr, trf};
+use clipwire_agent::notes::View;
+use clipwire_core::item::SourceApp;
+use clipwire_core::note::{Line, LineId, MAX_NOTE_BYTES, NoteError, kind, line_ext};
+use clipwire_core::{Content, DeviceId, Ext, ExtList, NoteId};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Window};
+
+use crate::AppState;
+use crate::commands::{SourceAppDto, parse_id, png_url};
+
+/// Метка окна в `tauri.conf.json`; окно заметки — `note-<id>`.
+const WINDOW: &str = "note";
+const WINDOW_PREFIX: &str = "note-";
+/// Где стояли откреплённые окна: после перезапуска (в том числе ради
+/// обновления) они открываются снова.
+const WINDOWS_FILE: &str = "note-windows.json";
+/// Длина заголовка и строки под ним в списке, символов.
+const HEAD_CHARS: usize = 200;
+/// Больше строк список не показывает, остальное находит поиск.
+const MAX_ROWS: usize = 300;
+
+type CmdResult<T> = Result<T, String>;
+
+/// Строка заметки для редактора и обратно.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LineDto {
+    /// 16 hex.
+    id: String,
+    kind: u16,
+    text: String,
+    done: bool,
+    /// Метки строки (postcard в base64), редактор их только возвращает.
+    #[serde(default)]
+    ext: String,
+    /// Из какой программы вставка. Назад не читается: источник — в `ext`.
+    #[serde(default, skip_deserializing)]
+    app: Option<SourceAppDto>,
+    /// Второй вариант строки, которую одновременно поменяли на двух
+    /// устройствах: имя устройства. Вернулось пустым — пометку сняли.
+    #[serde(default)]
+    conflict: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NoteDto {
+    id: String,
+    lines: Vec<LineDto>,
+    /// Последняя правка есть на сервере группы.
+    synced: bool,
+}
+
+/// Заметка в списке.
+#[derive(Debug, Clone, Serialize)]
+pub struct NoteRowDto {
+    id: String,
+    title: String,
+    /// Первое несделанное, а без пунктов — следующая непустая строка.
+    excerpt: String,
+    done: usize,
+    total: usize,
+    /// Кто правил последним; пусто — это устройство.
+    device: String,
+    at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NoteListDto {
+    rows: Vec<NoteRowDto>,
+    /// Показаны не все подходящие.
+    more: bool,
+}
+
+/// Вставка из буфера для редактора.
+#[derive(Debug, Clone, Serialize)]
+pub struct ClipDto {
+    line: LineDto,
+    /// Запись помечена «только здесь», а заметка уйдёт в группу.
+    local_only: bool,
+}
+
+fn hex(b: &[u8]) -> String {
+    data_encoding::HEXLOWER.encode(b)
+}
+
+fn unhex<const N: usize>(s: &str) -> CmdResult<[u8; N]> {
+    data_encoding::HEXLOWER
+        .decode(s.as_bytes())
+        .ok()
+        .and_then(|v| v.try_into().ok())
+        .ok_or_else(|| tr("Неверный id элемента").to_string())
+}
+
+fn note_id(s: &str) -> CmdResult<NoteId> {
+    unhex(s).map(NoteId)
+}
+
+/// Имена устройств группы. Своего здесь может не быть.
+fn names(state: &AppState) -> HashMap<DeviceId, String> {
+    let Ok(Some(agent)) = state.paths.load() else {
+        return HashMap::new();
+    };
+    clipwire_agent::devices::load_known(&state.paths, agent.invite.group_key.group_id())
+        .into_iter()
+        .map(|c| (c.device, c.name))
+        .collect()
+}
+
+fn device_label(names: &HashMap<DeviceId, String>, id: &DeviceId) -> String {
+    names
+        .get(id)
+        .cloned()
+        .unwrap_or_else(|| tr("Другое устройство").into())
+}
+
+fn line_dto(l: &Line, names: &HashMap<DeviceId, String>) -> LineDto {
+    let app: Option<SourceApp> = l.ext_get(line_ext::SOURCE_APP);
+    let by: Option<DeviceId> = l.ext_get(line_ext::CONFLICT);
+    LineDto {
+        id: hex(&l.id.0),
+        kind: l.kind,
+        text: l.text.clone(),
+        done: l.done,
+        ext: if l.ext.is_empty() {
+            String::new()
+        } else {
+            data_encoding::BASE64.encode(&postcard::to_stdvec(&l.ext).unwrap_or_default())
+        },
+        app: app.map(|a| SourceAppDto {
+            icon: (!a.icon_png.is_empty()).then(|| png_url(&a.icon_png)),
+            name: a.name,
+        }),
+        conflict: by.map(|d| device_label(names, &d)),
+    }
+}
+
+fn line_from(d: LineDto) -> CmdResult<Line> {
+    let mut ext: Vec<Ext> = if d.ext.is_empty() {
+        Vec::new()
+    } else {
+        data_encoding::BASE64
+            .decode(d.ext.as_bytes())
+            .ok()
+            .and_then(|b| postcard::from_bytes(&b).ok())
+            .ok_or_else(|| tr("Строка заметки пришла повреждённой").to_string())?
+    };
+    if d.conflict.is_none() {
+        ext.retain(|e| e.tag != line_ext::CONFLICT);
+    }
+    Ok(Line {
+        id: LineId(unhex(&d.id)?),
+        kind: d.kind,
+        text: d.text,
+        done: d.done,
+        ext,
+    })
+}
+
+fn note_dto(v: &View, names: &HashMap<DeviceId, String>) -> NoteDto {
+    let mut lines: Vec<LineDto> = v.note.lines.iter().map(|l| line_dto(l, names)).collect();
+    // Значок программы лежит в одной вставке на заметку ([`drop_icon`]).
+    let icons: HashMap<String, String> = lines
+        .iter()
+        .filter_map(|l| l.app.as_ref())
+        .filter_map(|a| Some((a.name.clone(), a.icon.clone()?)))
+        .collect();
+    for a in lines.iter_mut().filter_map(|l| l.app.as_mut()) {
+        if a.icon.is_none() {
+            a.icon = icons.get(&a.name).cloned();
+        }
+    }
+    NoteDto {
+        id: v.id.hex(),
+        lines,
+        synced: v.synced,
+    }
+}
+
+/// Программы, значок которых в заметке уже есть.
+fn icon_owners(lines: &[Line]) -> Vec<String> {
+    lines
+        .iter()
+        .filter_map(|l| l.ext_get::<SourceApp>(line_ext::SOURCE_APP))
+        .filter(|a| !a.icon_png.is_empty())
+        .map(|a| a.name)
+        .collect()
+}
+
+/// Убрать из вставки значок, если он в заметке уже есть: в каждой строке он
+/// съедал бы предел размера заметки.
+fn drop_icon(l: &mut Line, have: &[String]) {
+    if let Some(mut app) = l.ext_get::<SourceApp>(line_ext::SOURCE_APP)
+        && have.contains(&app.name)
+    {
+        app.icon_png.clear();
+        l.ext_set(line_ext::SOURCE_APP, &app);
+    }
+}
+
+/// Первая непустая строка текста, обрезанная для списка.
+fn head(text: &str) -> Option<String> {
+    let l = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    Some(l.chars().take(HEAD_CHARS).collect())
+}
+
+fn row(v: &View, me: DeviceId, names: &HashMap<DeviceId, String>) -> NoteRowDto {
+    let lines = &v.note.lines;
+    let title_at = lines.iter().position(|l| head(&l.text).is_some());
+    let rest = &lines[title_at.map_or(lines.len(), |i| i + 1)..];
+    let tasks = || lines.iter().filter(|l| l.kind == kind::TASK);
+    let excerpt = rest
+        .iter()
+        .filter(|l| l.kind == kind::TASK && !l.done)
+        .chain(rest)
+        .find_map(|l| head(&l.text));
+    // До входа в группу автор правок — нули.
+    let mine = v.note.device == me || v.note.device == DeviceId([0; 32]);
+    NoteRowDto {
+        id: v.id.hex(),
+        title: title_at
+            .and_then(|i| head(&lines[i].text))
+            .unwrap_or_default(),
+        excerpt: excerpt.unwrap_or_default(),
+        done: tasks().filter(|l| l.done).count(),
+        total: tasks().count(),
+        device: if mine {
+            String::new()
+        } else {
+            device_label(names, &v.note.device)
+        },
+        at_ms: v.note.at_ms,
+    }
+}
+
+/// Ошибка сохранения для человека.
+fn save_error(e: anyhow::Error) -> String {
+    match e.downcast_ref::<NoteError>() {
+        Some(NoteError::TooLarge) => trf(
+            "Заметка больше {kb} КБ, правка не сохранена",
+            &[("kb", &(MAX_NOTE_BYTES / 1024))],
+        ),
+        _ => trf("Заметка не сохранилась: {e}", &[("e", &format!("{e:#}"))]),
+    }
+}
+
+/// Сказать всем окнам, что заметка изменилась.
+fn changed(app: &AppHandle) {
+    let _ = app.emit("clipwire://notes-changed", ());
+}
+
+// Команды ниже ходят на диск, поэтому выполняются вне главного потока
+// (`async`), хотя сами синхронные.
+
+#[tauri::command(async)]
+pub fn notes_list(app: AppHandle, query: String) -> NoteListDto {
+    let state = app.state::<AppState>();
+    let mut found = state.notes.find(&query, MAX_ROWS + 1);
+    let more = found.len() > MAX_ROWS;
+    found.truncate(MAX_ROWS);
+    let (me, names) = (state.notes.device(), names(&state));
+    NoteListDto {
+        rows: found.iter().map(|v| row(v, me, &names)).collect(),
+        more,
+    }
+}
+
+/// `None` — заметки уже нет.
+#[tauri::command(async)]
+pub fn note_get(app: AppHandle, id: String) -> CmdResult<Option<NoteDto>> {
+    let state = app.state::<AppState>();
+    let v = state.notes.get(&note_id(&id)?);
+    Ok(v.map(|v| note_dto(&v, &names(&state))))
+}
+
+/// Сохранить правку. `id: None` — завести заметку. `seen` — строки, с которых
+/// редактор начал правку: если заметку тем временем поменяли, правки сливаются.
+/// `None` — заметку удалили на другом устройстве, а здесь её не меняли.
+#[tauri::command(async)]
+pub fn note_save(
+    app: AppHandle,
+    id: Option<String>,
+    seen: Vec<LineDto>,
+    lines: Vec<LineDto>,
+) -> CmdResult<Option<NoteDto>> {
+    let state = app.state::<AppState>();
+    let parse = |v: Vec<LineDto>| v.into_iter().map(line_from).collect::<CmdResult<Vec<_>>>();
+    let lines = parse(lines)?;
+    let v = match id {
+        None => state.notes.create(lines),
+        Some(id) => state.notes.save(&note_id(&id)?, &parse(seen)?, lines),
+    }
+    .map_err(save_error)?;
+    // Окна заметок обновлению не мешают, а набор текста мешает.
+    crate::updates::touch(&app);
+    changed(&app);
+    Ok((!v.note.deleted).then(|| note_dto(&v, &names(&state))))
+}
+
+#[tauri::command(async)]
+pub fn note_delete(app: AppHandle, id: String) -> CmdResult<()> {
+    let id = note_id(&id)?;
+    app.state::<AppState>()
+        .notes
+        .delete(&id)
+        .map_err(save_error)?;
+    changed(&app);
+    Ok(())
+}
+
+/// Текст записи истории строкой-вставкой.
+fn clip_line(e: &clipwire_agent::history::Entry) -> CmdResult<Line> {
+    let text = match &e.content {
+        Content::Text(t) => t,
+        Content::Rich { text, .. } => text,
+        _ => return Err(tr("В заметку пока можно добавить только текст").into()),
+    };
+    let text = text.replace("\r\n", "\n");
+    let mut l =
+        Line::new(kind::CLIP, text.trim_end_matches('\n')).map_err(|e| save_error(e.into()))?;
+    if let Some(app) = e.source_app() {
+        l.ext_set(line_ext::SOURCE_APP, &app);
+    }
+    Ok(l)
+}
+
+fn entry(state: &AppState, id: &str) -> CmdResult<clipwire_agent::history::Entry> {
+    let id = parse_id(id)?;
+    let h = state.history.lock().unwrap_or_else(|e| e.into_inner());
+    h.get(id)
+        .ok_or_else(|| tr("Элемента уже нет в истории").into())
+}
+
+/// Вставка в конец заметки. Под ней остаётся пустая строка, как после кнопки
+/// «Из буфера»: иначе писать дальше некуда.
+fn with_entry(mut lines: Vec<Line>, clip: Line) -> anyhow::Result<Vec<Line>> {
+    let blank = |l: &Line| l.kind == kind::TEXT && l.text.is_empty();
+    if lines.last().is_some_and(blank) {
+        lines.insert(lines.len() - 1, clip);
+    } else {
+        lines.push(clip);
+        lines.push(Line::new(kind::TEXT, "")?);
+    }
+    Ok(lines)
+}
+
+/// Добавить запись истории в конец заметки (`note: None` — в новую).
+/// `Ok(false)` — запись помечена «только здесь», а человек об этом ещё не
+/// знает (`confirmed`): заметка ушла бы в группу.
+#[tauri::command(async)]
+pub fn note_add_entry(
+    app: AppHandle,
+    note: Option<String>,
+    entry_id: String,
+    confirmed: bool,
+) -> CmdResult<bool> {
+    let state = app.state::<AppState>();
+    let e = entry(&state, &entry_id)?;
+    let mut line = clip_line(&e)?;
+    if is_local_only(&e.ext) && !confirmed {
+        return Ok(false);
+    }
+    match note {
+        None => state
+            .notes
+            .create(with_entry(vec![], line).map_err(save_error)?),
+        Some(id) => {
+            let id = note_id(&id)?;
+            let cur = state.notes.get(&id).ok_or(tr("Этой заметки уже нет"))?;
+            let lines = cur.note.lines.clone();
+            drop_icon(&mut line, &icon_owners(&lines));
+            let lines = with_entry(lines, line).map_err(save_error)?;
+            state.notes.save(&id, &cur.note.lines, lines)
+        }
+    }
+    .map_err(save_error)?;
+    changed(&app);
+    Ok(true)
+}
+
+/// Последний скопированный текст — для кнопки «Из буфера». `have` — программы,
+/// значок которых в заметке уже есть.
+#[tauri::command(async)]
+pub fn note_clip(app: AppHandle, have: Vec<String>) -> CmdResult<ClipDto> {
+    use clipwire_agent::history::CardKind;
+    let state = app.state::<AppState>();
+    let e = {
+        let h = state.history.lock().unwrap_or_else(|e| e.into_inner());
+        h.ids_where(1, |c| matches!(c.kind, CardKind::Text | CardKind::Rich))
+            .first()
+            .and_then(|id| h.get(*id))
+    }
+    .ok_or(tr("В истории ещё нет скопированного текста"))?;
+    let mut l = clip_line(&e)?;
+    let shown = line_dto(&l, &HashMap::new());
+    drop_icon(&mut l, &have);
+    Ok(ClipDto {
+        // Показать значок надо и там, где он не хранится.
+        line: LineDto {
+            app: shown.app,
+            ..line_dto(&l, &HashMap::new())
+        },
+        local_only: is_local_only(&e.ext),
+    })
+}
+
+/// Положить вставку из заметки в буфер (двойной щелчок в откреплённом окне:
+/// окна, в которое вставлять, у него нет).
+#[tauri::command(async)]
+pub fn note_copy(app: AppHandle, text: String) -> CmdResult<()> {
+    crate::popup::copy(&app, Content::Text(text), None)
+}
+
+// ── Откреплённые окна ──
+
+/// Место окна: угол и внутренний размер в физических пикселях.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct Place {
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+}
+
+impl Place {
+    /// Видно ли верхнюю полоску окна на мониторе: монитор могли отключить.
+    fn visible_on(&self, x: i32, y: i32, w: u32, h: u32) -> bool {
+        const GRIP: i32 = 40;
+        let (right, bottom) = (x + w as i32, y + h as i32);
+        self.x + (self.w as i32) > x + GRIP
+            && self.x < right - GRIP
+            && self.y >= y
+            && self.y < bottom - GRIP
+    }
+}
+
+/// Открытые окна заметок и их места. `None` — ещё не прочитано с диска.
+static PLACES: Mutex<Option<BTreeMap<String, Place>>> = Mutex::new(None);
+
+fn places_file(app: &AppHandle) -> PathBuf {
+    app.state::<AppState>().paths.dir.join(WINDOWS_FILE)
+}
+
+/// Поменять список окон и записать его.
+fn places<R>(app: &AppHandle, f: impl FnOnce(&mut BTreeMap<String, Place>) -> R) -> R {
+    let mut guard = PLACES.lock().unwrap_or_else(|e| e.into_inner());
+    let list = guard.get_or_insert_with(|| {
+        std::fs::read(places_file(app))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    });
+    let before = list.clone();
+    let r = f(list);
+    if *list != before {
+        let res = serde_json::to_vec(list)
+            .map_err(anyhow::Error::from)
+            .and_then(|b| clipwire_agent::state::write_atomic(&places_file(app), &b));
+        if let Err(e) = res {
+            tracing::warn!("места окон заметок не сохранились: {e:#}");
+        }
+    }
+    r
+}
+
+/// Окно с этой меткой — откреплённая заметка.
+pub fn is_window(label: &str) -> bool {
+    label.starts_with(WINDOW_PREFIX)
+}
+
+/// Запомнить, где стоит окно: фокус ушёл или программа закрывается.
+pub fn remember(window: &Window) {
+    let (Ok(p), Ok(s)) = (window.outer_position(), window.inner_size()) else {
+        return;
+    };
+    // Свёрнутое окно Windows ставит за край экрана.
+    if window.is_minimized().unwrap_or(false) || s.width == 0 {
+        return;
+    }
+    let place = Place {
+        x: p.x,
+        y: p.y,
+        w: s.width,
+        h: s.height,
+    };
+    let id = window.label().trim_start_matches(WINDOW_PREFIX).to_string();
+    places(window.app_handle(), |l| {
+        // Закрытое окно не возвращать.
+        if let Some(old) = l.get_mut(&id) {
+            *old = place;
+        }
+    });
+}
+
+/// Человек закрыл окно: после перезапуска его не открывать.
+pub fn forget(window: &Window) {
+    let id = window.label().trim_start_matches(WINDOW_PREFIX).to_string();
+    places(window.app_handle(), |l| l.remove(&id));
+}
+
+fn open_window(app: &AppHandle, id: &NoteId, focus: bool) -> CmdResult<()> {
+    let (w, created) =
+        crate::ensure_window_as(app, WINDOW, &format!("{WINDOW_PREFIX}{}", id.hex()))?;
+    if created {
+        let saved = places(app, |l| l.get(&id.hex()).copied()).filter(|p| {
+            app.available_monitors().is_ok_and(|m| {
+                m.iter().any(|m| {
+                    let a = m.work_area();
+                    p.visible_on(a.position.x, a.position.y, a.size.width, a.size.height)
+                })
+            })
+        });
+        if let Some(p) = saved {
+            let _ = w.set_position(PhysicalPosition::new(p.x, p.y));
+            let _ = w.set_size(PhysicalSize::new(p.w, p.h));
+        } else {
+            // У курсора, но целиком на экране.
+            let cursor = app.cursor_position().unwrap_or_default();
+            if let (Ok(Some(m)), Ok(s)) =
+                (app.monitor_from_point(cursor.x, cursor.y), w.outer_size())
+            {
+                let a = m.work_area();
+                let fit = |c: f64, start: i32, len: u32, size: u32| {
+                    (c as i32).min(start + len as i32 - size as i32).max(start)
+                };
+                let x = fit(cursor.x, a.position.x, a.size.width, s.width);
+                let y = fit(cursor.y, a.position.y, a.size.height, s.height);
+                let _ = w.set_position(PhysicalPosition::new(x, y));
+            }
+        }
+    }
+    let _ = w.set_content_protected(crate::hide_from_capture(app));
+    let _ = w.show();
+    if focus {
+        let _ = w.set_focus();
+    }
+    if let (Ok(p), Ok(s)) = (w.outer_position(), w.inner_size()) {
+        let place = Place {
+            x: p.x,
+            y: p.y,
+            w: s.width,
+            h: s.height,
+        };
+        places(app, |l| l.insert(id.hex(), place));
+    }
+    Ok(())
+}
+
+/// «Открепить»: заметка в маленьком окне поверх остальных.
+#[tauri::command(async)]
+pub fn note_detach(app: AppHandle, id: String) -> CmdResult<()> {
+    let id = note_id(&id)?;
+    open_window(&app, &id, true)?;
+    crate::popup::hide(&app);
+    Ok(())
+}
+
+/// «Вернуть в Clipwire»: окно вставки на этой заметке. Своё окно закрывает
+/// страница.
+#[tauri::command(async)]
+pub fn note_open(app: AppHandle, id: String) -> CmdResult<()> {
+    note_id(&id)?;
+    crate::popup::show_note(&app, Some(id));
+    Ok(())
+}
+
+/// Открыть окна, которые были откреплены до перезапуска.
+pub fn restore_windows(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let notes = app.state::<AppState>().notes.clone();
+        let ids = places(&app, |l| {
+            // Заметку могли удалить на другом устройстве.
+            l.retain(|id, _| note_id(id).is_ok_and(|id| notes.get(&id).is_some()));
+            l.keys().cloned().collect::<Vec<_>>()
+        });
+        for id in ids.iter().filter_map(|id| note_id(id).ok()) {
+            if let Err(e) = open_window(&app, &id, false) {
+                tracing::warn!("окно заметки не открылось: {e}");
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clipwire_core::Note;
+
+    fn view(lines: Vec<Line>) -> View {
+        View {
+            id: NoteId([1; 16]),
+            note: Note {
+                lines,
+                deleted: false,
+                at_ms: 1,
+                seq: 1,
+                device: DeviceId([7; 32]),
+                ext: vec![],
+            },
+            synced: true,
+        }
+    }
+
+    fn line(k: u16, text: &str, done: bool) -> Line {
+        Line {
+            done,
+            ..Line::new(k, text).unwrap()
+        }
+    }
+
+    #[test]
+    fn row_shows_title_next_task_and_count() {
+        let v = view(vec![
+            line(kind::TEXT, "  ", false),
+            line(kind::TEXT, "Дела", false),
+            line(kind::TASK, "сделано", true),
+            line(kind::TEXT, "просто строка", false),
+            line(kind::TASK, "дальше", false),
+        ]);
+        let r = row(&v, DeviceId([7; 32]), &HashMap::new());
+        assert_eq!((&r.title[..], &r.excerpt[..]), ("Дела", "дальше"));
+        assert_eq!((r.done, r.total), (1, 2));
+        assert_eq!(r.device, "");
+        // Заголовок из многострочной вставки — её первая непустая строка.
+        let r = row(
+            &view(vec![line(kind::CLIP, "\n\ndocker\npull", false)]),
+            DeviceId([1; 32]),
+            &HashMap::new(),
+        );
+        assert_eq!((&r.title[..], &r.excerpt[..]), ("docker", ""));
+        assert!(!r.device.is_empty());
+        let r = row(&view(vec![]), DeviceId([1; 32]), &HashMap::new());
+        assert_eq!(r.title, "");
+    }
+
+    /// Незнакомые вид и метки проходят через редактор нетронутыми.
+    #[test]
+    fn unknown_line_survives_editor() {
+        let mut l = line(77, "из новой версии", true);
+        l.ext.push(Ext {
+            tag: 900,
+            data: vec![1, 2, 3],
+        });
+        l.ext_set(line_ext::CONFLICT, &DeviceId([3; 32]));
+        let json = serde_json::to_string(&line_dto(&l, &HashMap::new())).unwrap();
+        let back: LineDto = serde_json::from_str(&json).unwrap();
+        assert_eq!(line_from(back.clone()).unwrap(), l);
+        // Пометку второго варианта сняли, остальное на месте.
+        let cleared = line_from(LineDto {
+            conflict: None,
+            ..back
+        })
+        .unwrap();
+        assert_eq!(cleared.ext, l.ext[..1]);
+    }
+
+    /// Значок программы хранится в заметке один раз, а виден у всех вставок.
+    #[test]
+    fn app_icon_is_stored_once() {
+        let clip = |name: &str| {
+            let mut l = line(kind::CLIP, "текст", false);
+            let app = SourceApp {
+                name: name.into(),
+                exe: String::new(),
+                icon_png: vec![7; 2000],
+            };
+            l.ext_set(line_ext::SOURCE_APP, &app);
+            l
+        };
+        let mut lines = vec![clip("Блокнот")];
+        for name in ["Блокнот", "Терминал"] {
+            let mut l = clip(name);
+            drop_icon(&mut l, &icon_owners(&lines));
+            lines.push(l);
+        }
+        let size = |l: &Line| l.ext.iter().map(|e| e.data.len()).sum::<usize>();
+        assert!(size(&lines[1]) < 100 && size(&lines[2]) > 2000);
+        let dto = note_dto(&view(lines), &HashMap::new());
+        let app = |i: usize| dto.lines[i].app.as_ref().unwrap();
+        assert_eq!(app(1).name, "Блокнот");
+        assert_eq!(app(1).icon, app(0).icon);
+        assert!(
+            dto.lines
+                .iter()
+                .all(|l| l.app.as_ref().unwrap().icon.is_some())
+        );
+    }
+
+    #[test]
+    fn added_entry_leaves_room_to_write() {
+        let kinds = |l: &[Line]| l.iter().map(|l| l.kind).collect::<Vec<_>>();
+        let clip = || line(kind::CLIP, "ls", false);
+        let one = with_entry(vec![], clip()).unwrap();
+        assert_eq!(kinds(&one), [kind::CLIP, kind::TEXT]);
+        let two = with_entry(one, clip()).unwrap();
+        assert_eq!(kinds(&two), [kind::CLIP, kind::CLIP, kind::TEXT]);
+    }
+
+    #[test]
+    fn lost_monitor_window_is_not_visible() {
+        let p = Place {
+            x: 2000,
+            y: 100,
+            w: 360,
+            h: 400,
+        };
+        assert!(p.visible_on(1920, 0, 1920, 1080));
+        assert!(!p.visible_on(0, 0, 1920, 1080));
+    }
+}

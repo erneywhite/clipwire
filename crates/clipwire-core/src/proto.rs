@@ -21,6 +21,7 @@ use crate::admin::{
 use crate::blob::BlobId;
 use crate::crypto::{GroupId, JoinSecret, SealedItem};
 use crate::item::DeviceId;
+use crate::note::NoteId;
 use crate::pin::PinId;
 
 /// ALPN протокола. Меняем номер при несовместимых изменениях формата.
@@ -86,10 +87,17 @@ pub const ALPN_12: &[u8] = b"clipwire/12";
 /// конец enum.
 pub const ALPN_13: &[u8] = b"clipwire/13";
 
+/// Как [`ALPN_13`], плюс заметки, общие для группы (`NoteSet`, `NotesSince`,
+/// `NoteChanged` и остальные `Note*`, см. [`crate::note`]). `NoteChanged`
+/// сервер шлёт только таким соединениям. Варианты `clipwire/13` не меняются,
+/// новые добавлены в конец enum.
+pub const ALPN_14: &[u8] = b"clipwire/14";
+
 /// Все ALPN, новейший первым: в этом порядке их предлагает агент и
 /// принимает сервер.
-pub const ALPNS: [&[u8]; 11] = [
-    ALPN_13, ALPN_12, ALPN_11, ALPN_10, ALPN_9, ALPN_8, ALPN_7, ALPN_6, ALPN_5, ALPN_4, ALPN,
+pub const ALPNS: [&[u8]; 12] = [
+    ALPN_14, ALPN_13, ALPN_12, ALPN_11, ALPN_10, ALPN_9, ALPN_8, ALPN_7, ALPN_6, ALPN_5, ALPN_4,
+    ALPN,
 ];
 
 /// Номер версии протокола из ALPN (`clipwire/7` → 7), 0 — не наш ALPN.
@@ -152,6 +160,11 @@ pub fn knows_group_names(alpn: &[u8]) -> bool {
 /// (`GrantGroupAdmin`, `RevokeGroupAdmin`, `GetGroupAdmins`).
 pub fn knows_group_admins(alpn: &[u8]) -> bool {
     alpn_version(alpn) >= 13
+}
+
+/// Знает ли соединение с этим ALPN заметки группы.
+pub fn knows_notes(alpn: &[u8]) -> bool {
+    alpn_version(alpn) >= 14
 }
 
 /// Новейший протокол, который знает этот код (первый в [`ALPNS`]).
@@ -390,6 +403,65 @@ pub enum ClientMsg {
     RevokeGroupAdmin { device: DeviceId },
     /// Все админы группы — ответ `GroupAdmins`. Только по [`ALPN_13`].
     GetGroupAdmins,
+    /// Записать заметку (только по [`ALPN_14`]). Как у `PinSet`: правка
+    /// принимается, если `base_rev` равен текущему `rev` заметки (0 — её ещё
+    /// нет). Ответ — `NoteAccepted`, остальным `NoteChanged`; иначе —
+    /// `NoteRejected` с текущей записью или `NoteFailed`.
+    NoteSet {
+        note_id: NoteId,
+        base_rev: u64,
+        /// `false` — заметка удалена. Открыт: по нему сервер через время
+        /// убирает запись. Должен совпадать с `!Note::deleted` внутри `body`,
+        /// устройства верят тому, что внутри.
+        live: bool,
+        /// `GroupKey::seal_note`, до `note::MAX_NOTE_BYTES`.
+        body: Vec<u8>,
+    },
+    /// Заметки с `rev` больше указанного, по возрастанию `rev`. Ответ —
+    /// `Notes` (страница).
+    NotesSince { rev: u64 },
+    /// Сколько у группы заметок на сервере — ответ `NoteStats`.
+    GetNoteStats,
+}
+
+/// Заметка на сервере (в `Notes`, `NoteChanged`, `NoteRejected`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteRecord {
+    pub note_id: NoteId,
+    /// Номер правки: ставит сервер, растёт на всю группу. Со счётчиком
+    /// закрепов не связан.
+    pub rev: u64,
+    pub live: bool,
+    /// Запечатанная заметка (`GroupKey::open_note`), и у удалённой тоже.
+    pub body: Vec<u8>,
+}
+
+/// Почему сервер не принял `NoteSet` (кроме устаревшего `base_rev`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+pub enum NoteFail {
+    /// Заметок вместе с удалёнными уже `CLIPWIRE_NOTE_MAX`.
+    #[error("на сервере уже {max} заметок группы, больше нельзя")]
+    TooMany { max: u64 },
+    /// Не влезает в `CLIPWIRE_NOTE_BYTES` или `CLIPWIRE_NOTE_TOTAL_BYTES`.
+    #[error("заметки заняли всё место на сервере ({max} байт)")]
+    NoSpace { max: u64 },
+    #[error("заметка больше {max} байт — предела сервера")]
+    TooLarge { max: u64 },
+    #[error("ошибка протокола: {0}")]
+    Invalid(String),
+}
+
+/// Заметки группы на сервере (ответ на `GetNoteStats`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteStats {
+    /// Заметок (удалённые не считаются).
+    pub notes: u64,
+    /// Место всех записей, включая удалённые, байт.
+    pub bytes: u64,
+    /// `CLIPWIRE_NOTE_MAX`.
+    pub max_notes: u64,
+    /// `CLIPWIRE_NOTE_BYTES`.
+    pub max_bytes: u64,
 }
 
 /// Закреп на сервере (в `Pins`, `Pinned`, `PinRejected`).
@@ -579,6 +651,28 @@ pub enum ServerMsg {
     /// `GrantGroupAdmin` и `RevokeGroupAdmin`, только по [`ALPN_13`]). Пусто —
     /// у группы админа нет.
     GroupAdmins { admins: Vec<DeviceId> },
+    /// `NoteSet` принят, у заметки теперь этот `rev`. Только по
+    /// [`ALPN_14`], как и все `Note*` ниже.
+    NoteAccepted { note_id: NoteId, rev: u64 },
+    /// `NoteSet` не принят: `base_rev` устарел. `current` — запись на
+    /// сервере (`None` — такой заметки нет, слать с `base_rev: 0`).
+    NoteRejected {
+        note_id: NoteId,
+        current: Option<NoteRecord>,
+    },
+    /// Страница ответа на `NotesSince`. `epoch` — та же метка базы, что в
+    /// `Pins`: другая метка значит, что `rev` пошли заново.
+    Notes {
+        epoch: [u8; 16],
+        records: Vec<NoteRecord>,
+        more: bool,
+    },
+    /// Заметку поменяли с другого устройства группы.
+    NoteChanged(NoteRecord),
+    /// `NoteSet` не принят по другой причине. Соединение остаётся.
+    NoteFailed { note_id: NoteId, reason: NoteFail },
+    /// Ответ на `GetNoteStats`.
+    NoteStats(NoteStats),
 }
 
 /// Первый кадр потока файла.
@@ -755,6 +849,61 @@ pub mod io {
         Ok(Some(decode_body(&body)?))
     }
 
+    /// Сколько места под тело кадра добавляется за раз: длину называет
+    /// собеседник, и верить ей до прихода самих байтов незачем.
+    const GROW: usize = 64 * 1024;
+
+    /// Чтение кадров там, где его могут отменить: в `select!` рядом с другими
+    /// событиями. [`read_msg`] для этого не годится: он держит прочитанное
+    /// внутри future, и отмена посреди кадра теряет байты, а следующий вызов
+    /// читает с середины. Здесь недочитанный кадр лежит в самой структуре.
+    #[derive(Debug)]
+    pub struct FrameReader<R> {
+        r: R,
+        prefix: [u8; 4],
+        /// Сколько байтов кадра (вместе с префиксом) уже прочитано.
+        got: usize,
+        body: Vec<u8>,
+    }
+
+    impl<R: AsyncRead + Unpin> FrameReader<R> {
+        pub fn new(r: R) -> Self {
+            Self {
+                r,
+                prefix: [0; 4],
+                got: 0,
+                body: Vec::new(),
+            }
+        }
+
+        /// Следующее сообщение; `Ok(None)` — собеседник закрыл поток. Отмена
+        /// ничего не теряет: `read` отдаёт байты только вместе с готовностью.
+        pub async fn next<T: DeserializeOwned>(&mut self) -> Result<Option<T>, IoError> {
+            while self.got < 4 {
+                let n = self.r.read(&mut self.prefix[self.got..]).await?;
+                if n == 0 {
+                    return Ok(None);
+                }
+                self.got += n;
+            }
+            let len = frame_len_limited(self.prefix, MAX_FRAME)?;
+            while self.got - 4 < len {
+                let at = self.got - 4;
+                if self.body.len() == at {
+                    self.body.resize(len.min(at + GROW), 0);
+                }
+                let n = self.r.read(&mut self.body[at..]).await?;
+                if n == 0 {
+                    return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+                }
+                self.got += n;
+            }
+            self.got = 0;
+            let body = std::mem::take(&mut self.body);
+            Ok(Some(decode_body(&body)?))
+        }
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -773,6 +922,30 @@ pub mod io {
             assert_eq!(m1, ServerMsg::Error("x".into()));
             assert_eq!(m2, ServerMsg::Joined);
             assert!(read_msg::<_, ServerMsg>(&mut b).await.unwrap().is_none());
+        }
+
+        /// Чтение отменяют после каждого куска, как это делает `select!`,
+        /// когда рядом срабатывает другая ветка.
+        #[tokio::test]
+        async fn frame_reader_survives_cancel() {
+            use std::time::Duration;
+            let (mut a, b) = tokio::io::duplex(1024 * 1024);
+            let big = ServerMsg::Error("я".repeat(100_000));
+            let mut bytes = encode_frame(&big).unwrap();
+            bytes.extend(encode_frame(&ServerMsg::Joined).unwrap());
+            let mut r = FrameReader::new(b);
+            let mut got: Vec<ServerMsg> = Vec::new();
+            // Первые куски по байту: отмена попадает и внутрь префикса.
+            let (head, tail) = bytes.split_at(6);
+            for part in head.chunks(1).chain(tail.chunks(30_000)) {
+                a.write_all(part).await.unwrap();
+                while let Ok(m) = tokio::time::timeout(Duration::from_millis(5), r.next()).await {
+                    got.push(m.unwrap().unwrap());
+                }
+            }
+            assert_eq!(got, [big, ServerMsg::Joined]);
+            drop(a);
+            assert!(r.next::<ServerMsg>().await.unwrap().is_none());
         }
 
         #[tokio::test]
@@ -805,11 +978,13 @@ mod tests {
         assert_eq!(alpn_version(ALPN), 3);
         assert_eq!(alpn_version(ALPN_7), 7);
         assert_eq!(alpn_version(ALPN_8), 8);
-        assert_eq!(ALPNS[0], ALPN_13);
-        assert_eq!(ALPNS[1], ALPN_12);
-        assert_eq!(ALPNS[2], ALPN_11);
-        assert_eq!(ALPNS[3], ALPN_10);
-        assert_eq!(ALPNS[4], ALPN_9);
+        assert_eq!(ALPNS[0], ALPN_14);
+        assert_eq!(ALPNS[1], ALPN_13);
+        assert_eq!(ALPNS[2], ALPN_12);
+        assert_eq!(ALPNS[3], ALPN_11);
+        assert_eq!(ALPNS[4], ALPN_10);
+        assert_eq!(ALPNS[5], ALPN_9);
+        assert!(!knows_notes(ALPN_13) && knows_notes(ALPN_14));
         assert_eq!(alpn_version(ALPN_13), 13);
         assert!(!knows_group_admins(ALPN_12) && knows_group_admins(ALPN_13));
         assert_eq!(alpn_version(ALPN_12), 12);
@@ -834,6 +1009,7 @@ mod tests {
             assert_eq!(knows_group_invites(a), v >= 11);
             assert_eq!(knows_group_names(a), v >= 12);
             assert_eq!(knows_group_admins(a), v >= 13);
+            assert_eq!(knows_notes(a), v >= 14);
         }
         assert!(knows_deletes(b"clipwire/9"));
     }

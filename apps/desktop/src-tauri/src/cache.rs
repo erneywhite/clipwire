@@ -51,8 +51,16 @@ fn prune_now(app: &AppHandle) {
     let dir = clipwire_agent::blobs::files_dir(&state.paths.dir);
     let virtual_dir = clipwire_agent::clipboard::virtual_dir(&state.paths.dir);
     // Обход всех карточек: вторым соединением, без замка истории.
-    let (keep, paths) =
+    let refs =
         clipwire_agent::history::read(&state.history, state.reader.as_ref(), |h| h.file_refs());
+    let (keep, paths) = match refs {
+        Ok(r) => r,
+        // Неполный список выдал бы нужные файлы за ничьи: до следующего раза.
+        Err(e) => {
+            tracing::warn!("кэш файлов не чищу, история прочиталась не вся: {e:#}");
+            return;
+        }
+    };
     // Что качается — после обхода: запись, пришедшая во время обхода, уже
     // качается и попадёт сюда, хотя в снимок истории не попала.
     let busy = busy(&state);
@@ -106,7 +114,11 @@ pub struct CacheCleared {
 /// «Очистить кэш скачанного»: удалить всё, кроме того, что качается сейчас.
 /// Записи истории остаются, их файлы скачаются заново при вставке.
 #[tauri::command]
-pub async fn cache_clear(app: AppHandle) -> Result<CacheCleared, String> {
+pub async fn cache_clear(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<CacheCleared, String> {
+    crate::admin::only_settings(&window)?;
     let state = app.state::<AppState>();
     let busy = busy(&state);
     let dir = clipwire_agent::blobs::files_dir(&state.paths.dir);

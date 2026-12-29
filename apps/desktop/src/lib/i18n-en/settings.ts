@@ -62,6 +62,7 @@ const en: Record<string, string> = {
   "Вставка": "Paste",
   "Хранить историю": "Keep history",
   "Закреплённое хранится всегда. История лежит только на этом устройстве и зашифрована.": "Pinned items are kept forever. History is stored only on this device and is encrypted.",
+  "Записей старше этого срока: {n}. Удалить их?": "Items older than this: {n}. Delete them?",
   "Удалить всю историю, кроме закреплённого?": "Delete all history except pinned items?",
   "Настройки хранилища не сохранены. Закрыть окно без них?": "The file storage settings are not saved. Close the window without them?",
   "Закрыть без сохранения": "Close without saving",
@@ -413,5 +414,8 @@ const en: Record<string, string> = {
   "Нет связи с сервером": "No connection to the server",
   "Устройство удалено, но ключ администратора сервера не сменился: {e}. Смените его в разделе «Сервер».": "The device was removed, but the server admin key was not changed: {e}. Change it in the Server section.",
   "Меняю ключ администратора сервера…": "Changing the server admin key…",
+
+  'Убрать': 'Remove',
+  'Не назначено': 'Not set',
 }
 export default en

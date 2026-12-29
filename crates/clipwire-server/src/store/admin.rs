@@ -739,8 +739,11 @@ impl Store {
                 )?;
                 Ok(v.max(0) as u64)
             };
-            // Записи со строками базы, как в квоте закрепов.
-            let bytes_pins = super::pins::all_records_bytes(conn)?.saturating_add(sealed("")?);
+            // Записи со строками базы, как в квоте закрепов. Сюда же заметки:
+            // отдельного поля в ответе нет, а менять его формат нельзя.
+            let bytes_pins = super::pins::all_records_bytes(conn)?
+                .saturating_add(super::notes::all_bytes(conn)?)
+                .saturating_add(sealed("")?);
             // Снятые файлы закрепов (`pin_only`) уже истекли: чистка их уберёт.
             let bytes_files = sealed("pin_only = 0 AND NOT ")?;
             Ok(ServerSummary {

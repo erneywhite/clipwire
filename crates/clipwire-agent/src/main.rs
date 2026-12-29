@@ -290,6 +290,8 @@ fn headless(state: AgentState, paths: &Paths, send: Option<String>) -> Result<()
                 // Без книги закрепов движок их не синхронизирует.
                 Event::Pin(_) | Event::PinFiles { .. } => {}
                 Event::PinFailed(why) => eprintln!("{why}"),
+                Event::NotesChanged => {}
+                Event::NoteFailed(why) => eprintln!("{why}"),
                 Event::AdminKeyStale => eprintln!(
                     "ключ администратора сервера устарел: нужен новый код (clipwire-agent admin cwserver2-…)"
                 ),
@@ -315,17 +317,21 @@ fn run(state: AgentState, paths: Paths) -> Result<()> {
     let mut history = History::open(&paths.dir)?;
     history.prune(settings.retention, clipwire_agent::history::now_ms())?;
     // Копии скачанного, на которые больше не ссылается ни одна запись.
-    let (blobs, file_paths) = history.file_refs();
-    clipwire_agent::cache::prune(
-        &clipwire_agent::blobs::files_dir(&paths.dir),
-        &blobs,
-        &Default::default(),
-    );
-    clipwire_agent::cache::prune_virtual(
-        &clipwire_agent::clipboard::virtual_dir(&paths.dir),
-        &file_paths,
-        clipwire_agent::cache::VIRTUAL_GRACE,
-    );
+    match history.file_refs() {
+        Ok((blobs, file_paths)) => {
+            clipwire_agent::cache::prune(
+                &clipwire_agent::blobs::files_dir(&paths.dir),
+                &blobs,
+                &Default::default(),
+            );
+            clipwire_agent::cache::prune_virtual(
+                &clipwire_agent::clipboard::virtual_dir(&paths.dir),
+                &file_paths,
+                clipwire_agent::cache::VIRTUAL_GRACE,
+            );
+        }
+        Err(e) => tracing::warn!("кэш файлов не чищу, история прочиталась не вся: {e:#}"),
+    }
     // PNG, положенные файлом для вставки в файловый менеджер.
     clipwire_agent::cache::prune_virtual(
         &clipwire_agent::image_file::pasted_dir(&paths.dir),
@@ -334,9 +340,11 @@ fn run(state: AgentState, paths: Paths) -> Result<()> {
     );
     clipwire_agent::clipboard::set_image_as_file(settings.image_as_file);
     clipwire_agent::service::set_send_kinds(settings.send_kinds.bits());
+    clipwire_agent::service::set_retention(settings.retention);
     clipwire_agent::exclusions::set(&settings.exclusion_rules);
     clipwire_agent::exclusions::set_gitignore(settings.use_gitignore);
     let rt = tokio::runtime::Runtime::new()?;
+    let notes = clipwire_agent::notes::Notes::open(&paths.dir)?;
     let service = Service::start(
         rt.handle(),
         Some(state),
@@ -348,6 +356,7 @@ fn run(state: AgentState, paths: Paths) -> Result<()> {
         Arc::new(std::sync::atomic::AtomicU64::new(
             settings.file_upload_limit_mb,
         )),
+        notes,
         Arc::new(|e| match e {
             UiEvent::Status(Status::Online) => eprintln!("на связи"),
             UiEvent::Status(Status::Offline(r)) => eprintln!("нет связи: {r}"),
@@ -425,6 +434,8 @@ fn run(state: AgentState, paths: Paths) -> Result<()> {
             UiEvent::StorageWarning(w) => eprintln!("{w}"),
             UiEvent::PinsChanged => eprintln!("закрепы изменились на другом устройстве"),
             UiEvent::PinFailed(why) => eprintln!("{why}"),
+            UiEvent::NotesChanged => eprintln!("заметки изменились"),
+            UiEvent::NoteFailed(why) => eprintln!("{why}"),
         }),
     )?;
     eprintln!("синхронизация буфера запущена, Ctrl+C — выход");

@@ -44,7 +44,7 @@ jobs:
           if [ "$RUNNER_OS" = macOS ]; then ulimit -n 10240; fi
           cargo test --workspace --all-features
         shell: bash
-      - run: for f in src/lib/*.test.ts; do node "$f"; done
+      - run: for f in src/lib/*.test.ts src/notes/*.test.ts; do node "$f"; done
         shell: bash
         working-directory: apps/desktop
       # Сборщик latest.json для выпуска (release.yml, задание publish).

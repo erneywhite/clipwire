@@ -182,6 +182,15 @@ export function anchoredById(
 }
 
 /**
+ * Номер выбранной строки после замены списка: выбор держится за запись. Если
+ * её больше нет, остаётся прежнее место.
+ */
+export function selectedAfter(idsBefore: readonly string[], idsAfter: readonly string[], sel: number): number {
+  const j = sel < idsBefore.length ? idsAfter.indexOf(idsBefore[sel]) : -1
+  return j >= 0 ? j : Math.max(0, Math.min(sel, idsAfter.length - 1))
+}
+
+/**
  * Сколько записей перечитывать при изменении истории. Не всё подгруженное, а
  * до видимого конца (или выбранной строки) с запасом, округлённым до целой
  * страницы: после перечитывания до конца остаётся не меньше `ahead` записей,

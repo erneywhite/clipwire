@@ -4,7 +4,7 @@
 use crate::i18n::tr;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -66,6 +66,8 @@ pub struct Settings {
     pub popup_height: u32,
     /// Сочетание для окна вставки в формате плагина global-shortcut.
     pub popup_hotkey: String,
+    /// Общесистемное сочетание «Новая заметка»; пусто — не назначено.
+    pub note_hotkey: String,
     /// Звук, когда в историю попадает новое: скопированное здесь или
     /// пришедшее с другого устройства. Имя поля прежнее, смысл шире.
     pub sound_on_receive: bool,
@@ -424,6 +426,7 @@ impl Default for Settings {
             popup_width: 380,
             popup_height: 520,
             popup_hotkey: default_hotkey().into(),
+            note_hotkey: String::new(),
             sound_on_receive: true,
             sound_on_paste: false,
             link_previews: true,
@@ -554,25 +557,78 @@ fn file(dir: &Path) -> PathBuf {
 }
 
 impl Settings {
-    /// Нет файла или он битый — настройки по умолчанию (битый не затираем молча:
-    /// предупреждение в лог, файл перепишется при первом сохранении).
+    /// Нет файла — настройки по умолчанию. Файл есть, но не читается или
+    /// разобрался не весь — тоже, только история хранится всегда: чистка
+    /// идёт сразу после запуска, и срок по умолчанию безвозвратно стёр бы
+    /// всё, что человек просил хранить дольше. Из разобранного наполовину
+    /// файла берётся каждое понятное поле (так переживается откат на старую
+    /// версию), сам файл откладывается в `settings.json.bad`.
     pub fn load(dir: &Path) -> Self {
-        match std::fs::read_to_string(file(dir)) {
-            Ok(s) => serde_json::from_str(&s).unwrap_or_else(|e| {
-                tracing::warn!("settings.json не читается, беру значения по умолчанию: {e}");
-                Self::default()
-            }),
-            Err(_) => Self::default(),
+        let safe = || Self {
+            retention: Retention::Forever,
+            ..Self::default()
+        };
+        let text = match read_patiently(&file(dir)) {
+            Ok(Some(t)) => t,
+            Ok(None) => return Self::default(),
+            Err(e) => {
+                tracing::warn!("settings.json не читается, историю по сроку не чищу: {e}");
+                return safe();
+            }
+        };
+        let err = match serde_json::from_str(&text) {
+            Ok(s) => return s,
+            Err(e) => e,
+        };
+        tracing::warn!("settings.json разобрался не весь, копия в settings.json.bad: {err}");
+        let bad = file(dir).with_extension("json.bad");
+        if let Err(e) = crate::state::write_atomic(&bad, text.as_bytes()) {
+            tracing::warn!("копия настроек не записалась: {e:#}");
         }
+        let Ok(serde_json::Value::Object(fields)) = serde_json::from_str(&text) else {
+            return safe();
+        };
+        let bad_retention = fields
+            .get("retention")
+            .is_some_and(|v| Retention::deserialize(v).is_err());
+        let good: serde_json::Map<_, _> = fields
+            .into_iter()
+            .filter(|(k, v)| {
+                let one = serde_json::Map::from_iter([(k.clone(), v.clone())]);
+                let ok = Self::deserialize(serde_json::Value::Object(one)).is_ok();
+                if !ok {
+                    tracing::warn!("настройка {k} не разобралась, беру значение по умолчанию");
+                }
+                ok
+            })
+            .collect();
+        let mut s = Self::deserialize(serde_json::Value::Object(good)).unwrap_or_else(|_| safe());
+        if bad_retention {
+            s.retention = Retention::Forever;
+        }
+        s
     }
 
     pub fn save(&self, dir: &Path) -> Result<()> {
         crate::state::ensure_private_dir(dir)?;
-        let tmp = file(dir).with_extension("tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)
-            .with_context(|| format!("не записался {}", tmp.display()))?;
-        std::fs::rename(&tmp, file(dir)).context("не записался settings.json")?;
-        Ok(())
+        crate::state::write_atomic(&file(dir), &serde_json::to_vec_pretty(self)?)
+    }
+}
+
+/// Прочитать файл; нет его — `None`. Занятый на мгновение антивирусом или
+/// резервным копированием читается со следующей попытки.
+fn read_patiently(path: &Path) -> std::io::Result<Option<String>> {
+    let mut tries = 0;
+    loop {
+        match std::fs::read(path) {
+            Ok(b) => return Ok(Some(String::from_utf8_lossy(&b).into_owned())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if tries >= 10 => return Err(e),
+            Err(_) => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
     }
 }
 
@@ -797,6 +853,37 @@ mod tests {
         };
         s.save(&dir).unwrap();
         assert_eq!(Settings::load(&dir), s);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Срок хранения из битого файла не должен стать месяцем: чистка на
+    /// старте стёрла бы историю.
+    #[test]
+    fn broken_settings_never_shorten_history() {
+        let dir = std::env::temp_dir().join(format!("clipwire-settings-{}", uuid::Uuid::now_v7()));
+        assert_eq!(Settings::load(&dir), Settings::default(), "файла ещё нет");
+        crate::state::ensure_private_dir(&dir).unwrap();
+        let load = |text: &str| {
+            std::fs::write(dir.join("settings.json"), text).unwrap();
+            Settings::load(&dir)
+        };
+        // Обрезан сбоем питания.
+        let cut = r#"{"retention":"forever","device_na"#;
+        assert_eq!(load(cut).retention, Retention::Forever);
+        let bad = std::fs::read_to_string(dir.join("settings.json.bad")).unwrap();
+        assert_eq!(bad, cut);
+        assert_eq!(load("").retention, Retention::Forever);
+        // Незнакомое значение одного поля не сбрасывает остальные.
+        let s = load(r#"{"retention":"year","theme":"neon","ignored_apps":["KeePass.exe"]}"#);
+        assert_eq!(s.retention, Retention::Year);
+        assert_eq!(s.ignored_apps, ["KeePass.exe"]);
+        let s = load(r#"{"retention":"decade","device_name":"Тест"}"#);
+        assert_eq!(s.retention, Retention::Forever);
+        assert_eq!(s.device_name, "Тест");
+        // Каталог вместо файла: чтение не удаётся вовсе.
+        std::fs::remove_file(dir.join("settings.json")).unwrap();
+        std::fs::create_dir(dir.join("settings.json")).unwrap();
+        assert_eq!(Settings::load(&dir).retention, Retention::Forever);
         let _ = std::fs::remove_dir_all(dir);
     }
 }
