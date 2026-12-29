@@ -52,8 +52,9 @@ const re = (s: string) => new RegExp(L + s + R, 'iu')
 
 type Parts = { day: number; month: number; year?: number }
 
-// Латинское слово перед «3.12» — почти всегда название с версией: «python 3.12».
-const NUMBER_BEFORE = /(?:[a-z]|верси\p{L}*|version|ver\.?|цен\p{L}*|price|сумм\p{L}*|итого|total|[$€£])\s*$/iu
+// После названий программ «3.12» — версия, а не дата.
+const NUMBER_BEFORE =
+  /(?<!\p{L})(?:версия|версии|версию|version|ver\.?|цен\p{L}*|price|сумм\p{L}*|итого|total|python|php|node(?:\.?js)?|ruby|rust|go|java|perl|postgres\p{L}*|mysql|redis|nginx|docker|ubuntu|debian|fedora|windows|macos|ios|android|kernel|clipwire|[$€£])\s*$/iu
 const NUMBER_AFTER = /^\s*(?:[$€£%₽]|(?:евро|eur|usd|руб\p{L}*|цент\p{L}*|[кмс]?м|к?г|м?л|[кмгт]б|[kmgt]b|kg|v|в)(?![\p{L}\d]|\s+\d))/iu
 
 /** Ближайший день с таким числом, сегодня тоже подходит. */
@@ -127,11 +128,17 @@ const AFTER_UNIT = /^\s*(?:мин|сек|дн|недел|месяц|лет|min|s
 /** После отдельного «в 5»: конец, знак или предлог, а не то, что считают («в 5 магазин»). */
 const HOUR_END = /^(?:\s*$|\s*[^\p{L}\d\s]|\s+(?:с|со|у|на|в|во|по|к|ко|для|и|от|из|with|for|and|in|on|to|from)(?!\p{L}))/iu
 
+/** Можно ли считать «в 5» временем, если дальше идёт такой текст. Имя тоже подходит: «в 5 Васе». */
+const hourEnds = (rest: string) => HOUR_END.test(rest) || /^\s+\p{Lu}/u.test(rest)
+
 const PAST = /(?<!\p{L})(?:last|прошл\p{L}*)(?!\p{L})/iu
 
 /** Чем дополнять замены. Не пробел: к «марта» chrono берёт все пробелы следом,
  * и «марта    » оказывается длиннее, чем «3 марта». */
 const FILL = '·'
+
+/** «5-го класса»: число считает предмет, а не дни. */
+const COUNTED = /^\s+(?:класс|раз|сорт|этаж|мест|реб[её]н|разряд|уровн|поколен|подъезд|дом|корпус|отдел|тип|размер|поряд|курс|век)/iu
 
 const MONTHS = '(?:янв|фев|мар|апр|ма[йя]|июн|июл|авг|сен|окт|ноя|дек)'
 
@@ -151,12 +158,20 @@ function known(s: string, now: Date): { text: string; subs: [number, number][] }
   }
   // К «марта» chrono берёт все пробелы следом и теряет число перед ним.
   s = s.replace(new RegExp(`(?<!\\p{L})(${MONTHS}\\p{L}*)(\\s{2,})`, 'giu'), (_, w, sp) => w + FILL.repeat(sp.length - 1) + ' ')
+  put('((?:19|20)\\d{2})\\s*г(?:\\.|ода?)?', (m) => m[1])
   put('полдень', () => '12:00')
   put('полночь', () => '0:00')
   put('12\\s+ночи', () => '0:00')
-  put('12\\s+дня', () => '12:00')
+  put('(?<=(?<!\\p{L})в\\s+)12\\s+дня', () => '12:00')
+  // От такого числа отказывается и свой разбор, но chrono прочёл бы его временем.
+  put('\\d+(?:\\.\\d+)+', (m, from, to) =>
+    !/\.\d{4}$/.test(m[0]) && (NUMBER_BEFORE.test(s.slice(0, from)) || NUMBER_AFTER.test(s.slice(to))) ? '' : null,
+  )
   // «10 часов» и «30 минут» chrono считает сроком от этой минуты.
-  put('(?<=(?<!\\p{L})в\\s+)(\\d{1,2})\\s*(?:час(?:ов|а)?|ч)(?:\\s+(\\d{1,2})\\s+мин\\p{L}*)?(?:\\s+(утра|дня|вечера|ночи))?', (m) => {
+  put('(?<=(?<!\\p{L})в\\s+)(\\d{1,2})\\s*(?:час(?:ов|а)?|ч)(?:\\s+(\\d{1,2})\\s+мин\\p{L}*)?(?:\\s+(утра|дня|вечера|ночи))?', (m, from, to) => {
+    // «уложиться в 2 часа», «8 часов сна» — длительность.
+    const day = new RegExp(`(?:завтра|сегодня|${DAYS.join('|')})\\s+в\\s+$`, 'iu').test(s.slice(0, from))
+    if (!m[2] && !m[3] && !day && !/\d\s*ч$/iu.test(m[0]) && from > 3 && (Number(m[1]) < 7 || !hourEnds(s.slice(to)))) return null
     let h = Number(m[1])
     if (h > 23 || Number(m[2] ?? 0) > 59) return null
     if (h < 12 && (m[3] === 'дня' || m[3] === 'вечера')) h += 12
@@ -175,7 +190,9 @@ function known(s: string, now: Date): { text: string; subs: [number, number][] }
     if (/^\s+числ/iu.test(rest)) return null
     const before = s.slice(0, from)
     const week = new RegExp(`(?:${DAYS.join('|')})\\s+$`, 'iu').test(before)
-    const free = /^(?:\s*$|\s*[,;!?]|\.(?!\d)|\s+в\s+\d)/u.test(rest) && !/(?<!\p{L})(?:с|со|до|от|из|по)\s+$/iu.test(before)
+    const free =
+      (/^(?:\s*$|\s*[,;!?]|\.(?!\d)|\s+в\s+\d|\s+(?:к|ко|у|на)\s)/u.test(rest) || (/^\s*(?:до\s+)?$/iu.test(before) && !COUNTED.test(rest))) &&
+      !/(?<!\p{L})(?:(?:с|со|от|из|по)|(?:с|со|от)\s+\S+\s+до)\s+$/iu.test(before)
     const d = m[0].endsWith('го') && (week || free) ? nearestDay(Number(m[1]), now) : null
     return d ? `${m[1]}.${pad(d.getMonth() + 1)}` : ''
   })
@@ -280,7 +297,7 @@ function parseWhen(s: string, now: Date) {
       if (hasDay(r) || !r.start.isCertain('hour')) return false
       const text = r.text.trimEnd()
       const near = day && day.index < r.index && !s.slice(day.index + day.text.length, r.index).replaceAll(FILL, '').trim()
-      return !day || near || !/^(?:(?:в|at)\s+)?\d{1,2}$/iu.test(text) || HOUR_END.test(s.slice(r.index + text.length).replaceAll(FILL, ''))
+      return !day || near || !/^(?:(?:в|at)\s+)?\d{1,2}$/iu.test(text) || hourEnds(s.slice(r.index + text.length).replaceAll(FILL, ''))
     }),
   )
   // «в пятницу 13-го»: день недели рядом с числом тоже уходит из текста.
@@ -295,14 +312,18 @@ export function findDue(text: string, now = new Date()): Found | null {
   // Разбор идёт на каждое нажатие, а у chrono он на длинной строке медленный.
   if (text.length > MAX || UNSUPPORTED.some((x) => x.test(text))) return null
   const rep = findRepeat(text)
-  const { text: s, subs } = known(rep ? text.slice(0, rep.from) + rep.as + text.slice(rep.to) : text, now)
+  let source = rep ? text.slice(0, rep.from) + rep.as + text.slice(rep.to) : text
+  // «днём в 2», «завтра днём в 3»: этого слова chrono не знает.
+  const noon = /(?<!\p{L})дн[её]м(?=\s+в\s+\d{1,2}(?![\d.]))/iu.exec(source)
+  if (noon) source = source.slice(0, noon.index) + FILL.repeat(noon[0].length) + source.slice(noon.index + noon[0].length)
+  const { text: s, subs } = known(source, now)
   const { day, hour, spans } = parseWhen(s, now)
   if (!day && !hour && (!rep?.anyDay || rep.weak)) return null
 
   // Дня нет: у повтора первый раз сегодня, у времени chrono сам взял ближайшее.
   let at = day ? day.start.date() : rep?.anyDay ? new Date(now) : hour!.start.date()
   // «вечером», «завтра ночью»: у chrono ночь — это 0:00, утро — 6:00.
-  const part = rep?.part ?? (day && PARTS.find(([p]) => p.test(day.text))?.[1])
+  const part = rep?.part ?? (noon ? 14 : null) ?? (day && PARTS.find(([p]) => p.test(day.text))?.[1])
   const words = !!day && part !== undefined && !/\d/.test(day.text)
   const clockAt = day?.start.isCertain('hour') && !words ? day : hour
   const time = !!clockAt || !!part
@@ -311,16 +332,18 @@ export function findDue(text: string, now = new Date()): Found | null {
     let h = c.getHours()
     // «каждый вечер в 8», «каждую ночь в 11», «вечером позвонить в 7».
     if (part && part > 12 && h >= (part === 22 ? 6 : 1) && h < (part === 14 ? 8 : 12)) h += 12
+    if (noon && !day) at = new Date(now)
     at.setHours(h, c.getMinutes(), 0, 0)
+    if (noon && !day && at <= now) at.setDate(at.getDate() + 1)
   } else if (part) at.setHours(part, 0, 0, 0)
   else at.setHours(Number(dayTime.slice(0, 2)), Number(dayTime.slice(3)), 0, 0)
 
   // Назван только день недели, а время стояло отдельно: сегодня он или через
   // неделю, chrono решил по полудню.
-  if (day && hour && day.start.isCertain('weekday') && !day.start.isCertain('day') && !/следующ|next/iu.test(day.text)) {
+  if (day?.start.isCertain('weekday') && !day.start.isCertain('day') && !/следующ|next/iu.test(day.text)) {
     const week = new Date(at)
     week.setDate(week.getDate() + (at > now ? -7 : 7))
-    if (at <= now || (week > now && week.toDateString() === now.toDateString())) at = week
+    if (at <= now || (hour && week > now && week.toDateString() === now.toDateString())) at = week
   }
 
   const repeat = rep?.repeat ?? REPEAT.none
@@ -332,9 +355,16 @@ export function findDue(text: string, now = new Date()): Found | null {
   // Дальше формат `2026-12-30T19:00` не держит, и заметка не сохранилась бы.
   if (at.getFullYear() > 9999) return null
 
+  for (const x of spans) {
+    // «во вторник», «до пятницы»: предлог chrono оставляет. «Витамин С» — не предлог.
+    const before = text.slice(0, x[0])
+    const m = /(?<!\p{L})(?:в|во|до|к|ко|с|со|на|от|by|until|till|before)\s+$/u.exec(before) ?? /^\s*(?:Во?|До|Ко?|Со?|На|От|By|Until|Till|Before)\s+$/u.exec(before)
+    // «at noon», но не «look at tomorrow».
+    if (!m && /^(?:noon|midnight|\d)/i.test(text.slice(x[0]))) x[0] -= /\bat\s+$/i.exec(before)?.[0].length ?? 0
+    if (m && !(rep && x[0] >= rep.from && x[0] < rep.to)) x[0] -= m[0].length
+  }
   if (rep) spans.push([rep.from, rep.to])
-  // «во вторник», «до пятницы»: предлог chrono оставляет.
-  for (const x of spans) x[0] -= /(?<!\p{L})(?:в|во|до|к|ко|с|со|на|от|by|on|at|until|till|before|from)\s+$/iu.exec(text.slice(0, x[0]))?.[0].length ?? 0
+  if (noon) spans.push([noon.index, noon.index + noon[0].length])
   // Замена короче исходной фразы: убрать надо всю фразу.
   for (const [a, b] of subs) if (spans.some(([x, y]) => x < b && a < y)) spans.push([a, b])
   spans.sort((a, b) => a[0] - b[0])
@@ -357,7 +387,8 @@ export function without(text: string, cut: [number, number][]): string {
     else if (!left) out = right.replace(/^[,;:.]\s+/, '')
     else out = left + (/^[,.;:!?](?:\s|$)/.test(right) ? '' : ' ') + right
   }
-  return out
+  // От «tomorrow 5pm.» осталась бы одна точка.
+  return /^[\s.,;:!?@]*$/.test(out) ? '' : out
 }
 
 // ── Подписи ──

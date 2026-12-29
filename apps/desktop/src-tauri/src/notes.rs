@@ -630,6 +630,7 @@ pub fn forget(window: &Window) {
 fn open_window(app: &AppHandle, id: &NoteId, focus: bool) -> CmdResult<()> {
     let (w, created) =
         crate::ensure_window_as(app, WINDOW, &format!("{WINDOW_PREFIX}{}", id.hex()))?;
+    let mut put = None;
     if created {
         let saved = places(app, |l| l.get(&id.hex()).copied()).filter(|p| {
             app.available_monitors().is_ok_and(|m| {
@@ -642,6 +643,7 @@ fn open_window(app: &AppHandle, id: &NoteId, focus: bool) -> CmdResult<()> {
         if let Some(p) = saved {
             let scale = w.scale_factor().unwrap_or(1.0);
             crate::place_window(&w, scale, (p.x, p.y), (p.w, p.h));
+            put = Some(p);
         } else {
             // У курсора, но целиком на экране.
             let (monitor, cursor) = crate::cursor_monitor(app);
@@ -664,6 +666,12 @@ fn open_window(app: &AppHandle, id: &NoteId, focus: bool) -> CmdResult<()> {
                 let x = fit(cursor.x, a.position.x, a.size.width, width);
                 let y = fit(cursor.y, a.position.y, a.size.height, height);
                 crate::place_window(&w, m.scale_factor(), (x, y), (width, height));
+                put = Some(Place {
+                    x,
+                    y,
+                    w: width,
+                    h: height,
+                });
             }
         }
     }
@@ -673,12 +681,15 @@ fn open_window(app: &AppHandle, id: &NoteId, focus: bool) -> CmdResult<()> {
         let _ = w.set_focus();
     }
     if let (Ok(p), Ok(s)) = (w.outer_position(), w.inner_size()) {
-        let place = Place {
+        let real = Place {
             x: p.x,
             y: p.y,
             w: s.width,
             h: s.height,
         };
+        // macOS двигает окно позже, и здесь оно ещё старого размера: потеря
+        // фокуса сочла бы новый размер выбором человека.
+        let place = put.filter(|_| cfg!(target_os = "macos")).unwrap_or(real);
         places(app, |l| l.insert(id.hex(), place));
     }
     Ok(())

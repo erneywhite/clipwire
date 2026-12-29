@@ -140,6 +140,9 @@ export function setDue(state: EditorState, pos: number, due: Due | null, cut: Fo
     tr.insertText(rest, pos + 1, pos + 1 + n.content.size)
     tr.setSelection(TextSelection.create(tr.doc, pos + 1 + rest.length))
   }
+  // Пункт меняется по одному атрибуту: отмена иначе вернула бы и старый `ext`
+  // поверх меток, которые тем временем пришли с другого устройства.
+  if (n.type === task) return tr.setNodeAttribute(pos, 'due', due).setNodeAttribute(pos, 'snooze', null)
   const { id, ext, conflict, done } = n.attrs
   return tr.setNodeMarkup(pos, due ? task : null, { ...(due ? {} : n.attrs), id, ext, conflict, done, due, snooze: null })
 }

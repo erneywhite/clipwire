@@ -358,6 +358,13 @@ assert.equal(s.selection.from, 5)
 s = run(s, undo)
 assert.deepEqual([toLines(s.doc)[0].text, toLines(s.doc)[0].due!.at], ['раздва', moved.due.at])
 
+// Отмена не возвращает старый срок и метки поверх пришедших с другого устройства.
+s = open({ ...dated, ext: 'AAAA' })
+s = s.apply(setDue(s, 0, { ...dated.due, at: '2030-02-01T10:00' }))
+s = s.apply(replaceDoc(s, [{ ...toLines(s.doc)[0], ext: 'BBBB' }])!)
+s = run(s, undo)
+assert.deepEqual([toLines(s.doc)[0].due!.at, toLines(s.doc)[0].ext], ['2030-02-01T10:00', 'BBBB'])
+
 // Размер — по байтам UTF-8, с метками; длинная строка не размечается.
 assert.equal(noteSize([{ ...ln('a', 'яя'), ext: 'AAAA' }]), 4 + 3 + 24)
 assert.ok(NOTE_ROOM < 256 * 1024)
