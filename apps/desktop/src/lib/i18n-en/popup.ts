@@ -59,8 +59,8 @@ const en: Record<string, string> = {
   'Файлы': 'Files',
   'Файлы ещё скачиваются': 'Files are still downloading',
   'Открыть настройки': 'Open Settings',
-  'Скопировано в буфер, вставьте сами (Cmd+V). Чтобы Clipwire вставлял сразу, нажмите «Открыть настройки» и включите его в списке «Универсальный доступ».':
-    'Copied to the clipboard, paste it yourself (Cmd+V). To let Clipwire paste right away, press “Open Settings” and turn it on in the Accessibility list.',
+  'Скопировано в буфер, вставьте сами (Cmd+V). Чтобы Clipwire вставлял сразу, нажмите «Открыть настройки» и включите его в открывшемся списке.':
+    'Copied to the clipboard, paste it yourself (Cmd+V). To let Clipwire paste right away, press “Open Settings” and turn it on in the list that opens.',
   'Сначала дождитесь, пока скачаются файлы другой записи': 'Wait until the files of the other item finish downloading',
   'Поиск по истории': 'Search history',
   'История': 'History',

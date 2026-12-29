@@ -793,9 +793,9 @@
             {#if isMac && s.paste_into_active && pasteAllowed !== null}
               <div class="access">
                 {#if pasteAllowed}
-                  <p class="hint">{t('«Универсальный доступ» выдан, вставка работает.')}</p>
+                  <p class="hint">{t('Доступ выдан, вставка работает.')}</p>
                 {:else}
-                  <p role="alert">{t('Вставка пока не работает: у Clipwire нет «Универсального доступа». Нажмите «Открыть настройки» и включите Clipwire в списке.')}</p>
+                  <p role="alert">{t('Вставка пока не работает: macOS не разрешила Clipwire нажимать клавиши. Нажмите «Открыть настройки» и включите его в открывшемся списке.')}</p>
                   <button onclick={() => api.openAccessibilitySettings().catch((e) => (error = String(e)))}>{t('Открыть настройки')}</button>
                 {/if}
               </div>

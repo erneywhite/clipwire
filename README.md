@@ -97,7 +97,8 @@ install the client right away.
    Or run once in Terminal: `xattr -dr com.apple.quarantine /Applications/Clipwire.app`.
    This is needed only once: updates are installed by Clipwire itself.
 3. Clipwire lives in the menu bar (there is no Dock icon); press Cmd+Shift+V to open the paste window.
-4. To paste right into the window you were in, Clipwire needs the **Accessibility** permission. On the
+4. To paste right into the window you were in, Clipwire needs the **Accessibility** permission
+   (newer macOS may name this section differently). On the
    first paste it explains how to give it and opens the right page of System Settings; until then the
    chosen entry is just put on the clipboard. Updates keep the permission: every version is signed
    with the same certificate.

@@ -1322,7 +1322,7 @@
     {/if}
     {#if needAccess}
       <div class="access" role="alert">
-        <p>{t('Скопировано в буфер, вставьте сами (Cmd+V). Чтобы Clipwire вставлял сразу, нажмите «Открыть настройки» и включите его в списке «Универсальный доступ».')}</p>
+        <p>{t('Скопировано в буфер, вставьте сами (Cmd+V). Чтобы Clipwire вставлял сразу, нажмите «Открыть настройки» и включите его в открывшемся списке.')}</p>
         <button onclick={() => api.openAccessibilitySettings().catch((e) => (error = String(e)))}>{t('Открыть настройки')}</button>
       </div>
     {/if}
@@ -1946,6 +1946,15 @@
   }
   .access button {
     flex: none;
+    border: 1px solid var(--c-border);
+    border-radius: var(--radius-m);
+    padding: 6px 12px;
+    background: var(--c-surface);
+    color: var(--c-text);
+    cursor: pointer;
+  }
+  .access button:hover {
+    background: var(--c-hover);
   }
   .error {
     /* Адреса и пути в ошибках длинные и без пробелов: переносить где угодно. */
