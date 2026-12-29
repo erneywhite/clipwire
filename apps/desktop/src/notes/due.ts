@@ -54,12 +54,17 @@ type Parts = { day: number; month: number; year?: number }
 
 function extra(c: InstanceType<typeof ru.Chrono>) {
   // «31.12», «31.12.2027». Месяц двузначный: «1.5 литра» — не первое мая.
-  c.parsers.push({
+  // Первым: «5.01» chrono считает временем 5:01, а из двух равных берёт первый.
+  c.parsers.unshift({
     pattern: () => /(?<![\d.,])(\d{1,2})\.(0[1-9]|1[0-2])(?:\.(\d{4}|\d{2}))?(?![\d.]*\d)/u,
-    extract: (_ctx, m): Parts | null => {
+    extract: (ctx, m): Parts | null => {
       const [day, month, y] = [Number(m[1]), Number(m[2]), m[3]]
       if (day < 1 || day > 31) return null
-      return { day, month, ...(y ? { year: y.length === 2 ? 2000 + Number(y) : Number(y) } : {}) }
+      if (y) return { day, month, year: y.length === 2 ? 2000 + Number(y) : Number(y) }
+      // Без года — ближайшая такая дата.
+      const now = ctx.refDate
+      const past = month < now.getMonth() + 1 || (month === now.getMonth() + 1 && day < now.getDate())
+      return { day, month, year: now.getFullYear() + (past ? 1 : 0) }
     },
   })
   // «15 числа», «15-го числа»: ближайшее такое число.
@@ -77,6 +82,12 @@ function extra(c: InstanceType<typeof ru.Chrono>) {
       }
       return null
     },
+  })
+  // Последний фильтр chrono выбрасывает всё, что похоже на дробь, и «31.12» тоже.
+  const unlikely = c.refiners.pop()!
+  c.refiners.push({
+    refine: (ctx, found) =>
+      found.filter((r) => (r.start.isCertain('day') ? r.start.isValidDate() : unlikely.refine(ctx, [r]).length > 0)),
   })
   return c
 }

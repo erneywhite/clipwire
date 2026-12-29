@@ -1715,7 +1715,7 @@
   .remind .segmented {
     flex: none;
   }
-  .remind input.time {
+  .remind input.time:not([type='range']):not([type='checkbox']) {
     flex: none;
     width: 72px;
     text-align: center;

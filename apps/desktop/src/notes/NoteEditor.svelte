@@ -493,7 +493,7 @@
   }
   .doc :global(.due) {
     max-width: 180px;
-    margin: 1px -4px 0 0;
+    margin: 1px 0 0;
     padding: 0 4px;
     border: 0;
     border-radius: 4px;

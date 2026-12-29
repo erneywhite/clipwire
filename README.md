@@ -318,8 +318,29 @@ changed the same line, both versions stay, the second one marked with its device
 
 Notes are encrypted with the group key; the server sees only how many there are, their size and
 when they change. A note can be up to 256 KB. Syncing needs a server with protocol `clipwire/14`;
-with an older one notes stay on the device. There are no images, files or reminders yet. AI tools
-cannot see notes.
+with an older one notes stay on the device. There are no images or files yet. AI tools cannot see notes.
+
+### Dates and reminders
+
+A task can have a date. Write it in words right in the line: `tomorrow at 6pm`, `friday 10am`,
+`in 2 hours`, `31.12`, `every monday at 9` (Russian phrases work too). Clipwire underlines the
+phrase and shows the exact date under the line; Tab or a click sets it and takes the phrase out of
+the text. The **Remind** button or a click on the date opens the same thing as a field, with repeat
+(day, week, month, year) and **Remove date**.
+
+When the time comes, a small window appears in the corner of the screen. It does not take the
+keyboard focus and stays until you answer: **Done** checks the task, or moves a repeating one to
+its next date; **Snooze** puts it off for 10 minutes, an hour or until tomorrow. The cross hides
+the reminder on this device only. Several reminders share one window, and those missed while
+Clipwire was not running appear at the next start. An answer on one device closes the window on
+the others once they are online.
+
+Under **General → Reminders** you can switch to system notifications, change the hour for dates
+without a time (9:00 by default), turn the sound off or stop reminders on this device. On Wayland
+without XWayland system notifications are the default, because a program cannot choose where its
+window goes. The time is local: a task set for 9:00 goes off at 9:00 in the time zone of each
+device. Clipwire has to be running to remind. A device with a version older than reminders keeps
+the dates but does not show them.
 
 ## Exclusions
 
