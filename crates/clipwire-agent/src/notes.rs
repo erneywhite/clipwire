@@ -23,8 +23,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
-use clipwire_core::note::{Line, MAX_NOTE_BYTES, NoteError, merge};
-use clipwire_core::{DeviceId, Note, NoteId};
+use clipwire_core::note::{Line, MAX_NOTE_BYTES, NoteError, merge, note_ext};
+use clipwire_core::{DeviceId, ExtList, Note, NoteId};
 use serde::{Deserialize, Serialize};
 
 /// Папка заметок в каталоге данных.
@@ -34,6 +34,11 @@ const INDEX_FILE: &str = "index.bin";
 /// Сколько помнить удалённую заметку: столько же, сколько сервер
 /// (`NOTE_DELETED_KEEP`).
 const DELETED_KEEP_MS: i64 = 90 * 24 * 3600 * 1000;
+/// Как часто освежать записи папок: сервер чистит их по тому же сроку
+/// ([`note_ext::FOLDER_KEEP`]).
+const FOLDER_REFRESH_MS: i64 = 30 * 24 * 3600 * 1000;
+/// Длина имени папки, символов.
+const MAX_FOLDER_CHARS: usize = 40;
 
 /// Что известно о сервере.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,6 +144,8 @@ impl Rec {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct View {
     pub id: NoteId,
+    /// Имя папки; пусто — без папки.
+    pub folder: String,
     pub note: Note,
     /// Последняя правка уже на сервере.
     pub synced: bool,
@@ -197,7 +204,8 @@ impl Notes {
             }
         };
         let mut notes = BTreeMap::new();
-        let old = crate::history::now_ms() - DELETED_KEEP_MS;
+        let now = crate::history::now_ms();
+        let old = now - DELETED_KEEP_MS;
         for f in
             std::fs::read_dir(&dir).with_context(|| format!("нет доступа к {}", dir.display()))?
         {
@@ -210,11 +218,21 @@ impl Notes {
                     } else {
                         0
                     };
-                    let rec = Rec {
+                    let mut rec = Rec {
                         rev,
                         base: s.base,
                         mine: s.mine,
                     };
+                    if rec.mine.folder_name().is_some() {
+                        // На диск ляжет, когда примет сервер, а без группы
+                        // чистить папку некому.
+                        if rec.mine.at_ms < now - FOLDER_REFRESH_MS {
+                            rec.mine.ext_set(note_ext::FOLDER_KEEP, &now);
+                            rec.mine.at_ms = now;
+                        }
+                        notes.insert(id, rec);
+                        continue;
+                    }
                     if rec.mine.deleted && !rec.edited() && rec.mine.at_ms < old {
                         let _ = std::fs::remove_file(&path);
                         continue;
@@ -280,12 +298,19 @@ impl Notes {
     /// До `limit` живых заметок, где в какой-нибудь строке есть все слова
     /// `query` без учёта регистра; последние изменённые первыми.
     pub fn find(&self, query: &str, limit: usize) -> Vec<View> {
+        self.find_in(None, query, limit)
+    }
+
+    /// То же в одной папке; `Some("")` — заметки без папки, `None` — все.
+    pub fn find_in(&self, folder: Option<&str>, query: &str, limit: usize) -> Vec<View> {
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
         let b = self.lock();
+        let folders = Folders::of(&b);
         let mut found: Vec<(&NoteId, &Rec)> = b
             .notes
             .iter()
             .filter(|(_, r)| !r.mine.deleted)
+            .filter(|(_, r)| folder.is_none_or(|f| folders.name(&r.mine) == f))
             .filter(|(_, r)| {
                 words.is_empty()
                     || r.mine.lines.iter().any(|l| {
@@ -298,7 +323,7 @@ impl Notes {
         found
             .into_iter()
             .take(limit)
-            .map(|(id, r)| view(*id, r))
+            .map(|(id, r)| view(&folders, *id, r))
             .collect()
     }
 
@@ -311,14 +336,127 @@ impl Notes {
     pub fn get(&self, id: &NoteId) -> Option<View> {
         let b = self.lock();
         let r = b.notes.get(id).filter(|r| !r.mine.deleted)?;
-        Some(view(*id, r))
+        Some(view(&Folders::of(&b), *id, r))
+    }
+
+    /// Папки по алфавиту и сколько в каждой заметок, пустые тоже. Последней,
+    /// с пустым именем, — заметки без папки.
+    pub fn folders(&self) -> Vec<(String, usize)> {
+        let b = self.lock();
+        let folders = Folders::of(&b);
+        let mut count: BTreeMap<&str, usize> =
+            folders.names.values().map(|n| (n.as_str(), 0)).collect();
+        let mut loose = 0;
+        for r in b.notes.values().filter(|r| !r.mine.deleted) {
+            match folders.name(&r.mine) {
+                "" => loose += 1,
+                name => *count.entry(name).or_default() += 1,
+            }
+        }
+        let mut v: Vec<_> = count.into_iter().map(|(n, c)| (n.to_string(), c)).collect();
+        v.sort_by_cached_key(|(n, _)| n.to_lowercase());
+        v.push((String::new(), loose));
+        v
+    }
+
+    /// Завести папку. Возвращает имя, под которым она теперь есть.
+    pub fn create_folder(&self, name: &str) -> Result<String> {
+        let mut b = self.lock();
+        let id = self.folder(&mut b, name)?;
+        Ok((id.and_then(|id| Folders::of(&b).names.remove(&id))).unwrap_or_default())
+    }
+
+    /// Переложить заметку в папку (новая заведётся), пустое имя — убрать из
+    /// папки. Время правки остаётся: это не повод поднимать заметку в списке.
+    pub fn set_folder(&self, id: &NoteId, name: &str) -> Result<()> {
+        let mut b = self.lock();
+        let live = |b: &Book| b.notes.get(id).filter(|r| !r.mine.deleted).cloned();
+        live(&b).context("заметки уже нет")?;
+        let folder = self.folder(&mut b, name)?;
+        let mut rec = live(&b).context("заметки уже нет")?;
+        if rec.mine.folder() != folder {
+            rec.mine.set_folder(folder);
+            self.commit(&mut b, *id, rec)?;
+        }
+        Ok(())
+    }
+
+    /// Переименовать папку. С именем другой папки они станут одной.
+    pub fn rename_folder(&self, old: &str, new: &str) -> Result<()> {
+        let new = tidy(new);
+        anyhow::ensure!(!new.is_empty(), "пустое имя папки");
+        self.name_folder(old, &new)
+    }
+
+    /// Убрать папку, заметки из неё останутся без папки.
+    pub fn remove_folder(&self, name: &str) -> Result<()> {
+        self.name_folder(name, "")
+    }
+
+    fn name_folder(&self, old: &str, new: &str) -> Result<()> {
+        let mut b = self.lock();
+        // Записей с одним именем может быть несколько: см. [`Folders`].
+        let ids: Vec<NoteId> = (Folders::of(&b).names.into_iter())
+            .filter(|(_, n)| !old.is_empty() && n == old)
+            .map(|(id, _)| id)
+            .collect();
+        for id in ids {
+            let Some(mut rec) = b.notes.get(&id).cloned() else {
+                continue;
+            };
+            if new.is_empty() {
+                rec.mine.ext.clear();
+            } else {
+                rec.mine.ext_set(note_ext::FOLDER_NAME, &new);
+            }
+            rec.mine.at_ms = crate::history::now_ms();
+            rec.mine.device = b.device;
+            self.commit(&mut b, id, rec)?;
+        }
+        Ok(())
+    }
+
+    /// Запись папки с таким именем, при надобности новая. `None` — имя пустое.
+    fn folder(&self, b: &mut Book, name: &str) -> Result<Option<NoteId>> {
+        let name = tidy(name);
+        if name.is_empty() {
+            return Ok(None);
+        }
+        let low = name.to_lowercase();
+        let same = |(_, n): &(NoteId, String)| n.to_lowercase() == low;
+        if let Some((id, _)) = Folders::of(b).names.into_iter().find(same) {
+            return Ok(Some(id));
+        }
+        let id = NoteId::random()?;
+        let mut mine = Note {
+            lines: Vec::new(),
+            deleted: true,
+            at_ms: crate::history::now_ms(),
+            seq: 1,
+            device: b.device,
+            ext: Vec::new(),
+        };
+        mine.ext_set(note_ext::FOLDER_NAME, &name);
+        let rec = Rec {
+            rev: 0,
+            base: None,
+            mine,
+        };
+        self.commit(b, id, rec)?;
+        Ok(Some(id))
     }
 
     /// Завести заметку.
     pub fn create(&self, lines: Vec<Line>) -> Result<View> {
+        self.create_in("", lines)
+    }
+
+    /// Завести заметку в папке; пустое имя — без папки.
+    pub fn create_in(&self, folder: &str, lines: Vec<Line>) -> Result<View> {
         let id = NoteId::random()?;
         let mut b = self.lock();
-        let rec = Rec {
+        let folder = self.folder(&mut b, folder)?;
+        let mut rec = Rec {
             rev: 0,
             base: None,
             mine: Note {
@@ -330,6 +468,7 @@ impl Notes {
                 ext: Vec::new(),
             },
         };
+        rec.mine.set_folder(folder);
         self.commit(&mut b, id, rec)
     }
 
@@ -358,7 +497,7 @@ impl Notes {
             merge(Some(&base), &mine, &cur.mine)?
         };
         if mine.same_content(&cur.mine) {
-            return Ok(view(*id, &cur));
+            return Ok(view(&Folders::of(&b), *id, &cur));
         }
         self.commit(&mut b, *id, Rec { mine, ..cur })
     }
@@ -389,7 +528,7 @@ impl Notes {
             return Err(NoteError::TooLarge.into());
         }
         self.write(&id, b.index.generation, &rec)?;
-        let v = view(id, &rec);
+        let v = view(&Folders::of(b), id, &rec);
         b.notes.insert(id, rec);
         self.wake.notify_one();
         Ok(v)
@@ -519,7 +658,7 @@ impl Notes {
             },
             (None, None) => return Some(false),
             (None, Some(note)) => {
-                let changed = !note.deleted;
+                let changed = !note.deleted || note.folder_name().is_some();
                 let rec = Rec {
                     rev: n.rev,
                     base: Some(note.clone()),
@@ -576,9 +715,40 @@ impl Notes {
     }
 }
 
-fn view(id: NoteId, r: &Rec) -> View {
+/// Имя папки без лишних пробелов и переносов, не длиннее [`MAX_FOLDER_CHARS`].
+fn tidy(name: &str) -> String {
+    let s = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cut: String = s.chars().take(MAX_FOLDER_CHARS).collect();
+    cut.trim_end().to_string()
+}
+
+/// Имена папок. Два устройства без связи могли завести папку с одним именем,
+/// и для человека это одна папка: имя у обеих записей берётся от первой, даже
+/// если регистр разный.
+struct Folders {
+    names: BTreeMap<NoteId, String>,
+}
+
+impl Folders {
+    fn of(b: &Book) -> Self {
+        let mut first: HashMap<String, String> = HashMap::new();
+        let names = (b.notes.iter())
+            .filter_map(|(id, r)| Some((*id, r.mine.folder_name()?)))
+            .map(|(id, n)| (id, first.entry(n.to_lowercase()).or_insert(n).clone()))
+            .collect();
+        Self { names }
+    }
+
+    /// Папка заметки; пусто — без папки, или её убрали.
+    fn name(&self, n: &Note) -> &str {
+        (n.folder().and_then(|id| self.names.get(&id))).map_or("", String::as_str)
+    }
+}
+
+fn view(folders: &Folders, id: NoteId, r: &Rec) -> View {
     View {
         id,
+        folder: folders.name(&r.mine).to_string(),
         note: r.mine.clone(),
         synced: r.rev != 0 && !r.edited(),
     }
@@ -674,6 +844,95 @@ mod tests {
     fn texts(n: &Notes, id: &NoteId) -> Vec<String> {
         let v = n.get(id).unwrap();
         v.note.lines.into_iter().map(|l| l.text).collect()
+    }
+
+    #[test]
+    fn folders_stay_until_removed() {
+        let d = Tmp::new();
+        let n = Notes::open(&d.0).unwrap();
+        let one = |name: &str, c| (name.to_string(), c);
+        assert_eq!(
+            n.create_folder("  Пустая\n папка ").unwrap(),
+            "Пустая папка"
+        );
+        let a = n.create_in("Работа", vec![line(1, "сервер")]).unwrap();
+        let b = n.create(vec![line(1, "сервер дома")]).unwrap();
+        // Другой регистр — та же папка.
+        n.set_folder(&b.id, "работа").unwrap();
+        assert_eq!(
+            n.folders(),
+            [one("Пустая папка", 0), one("Работа", 2), one("", 0)]
+        );
+        assert_eq!(n.get(&b.id).unwrap().note.at_ms, b.note.at_ms);
+        n.set_folder(&b.id, "Дом").unwrap();
+        assert_eq!(n.find_in(Some("Дом"), "сервер", 9).len(), 1);
+        assert_eq!(n.find("сервер", 9).len(), 2);
+        // Правка текста папку не трогает.
+        n.save(&b.id, &[line(1, "сервер дома")], vec![line(1, "x")])
+            .unwrap();
+        assert_eq!(n.get(&b.id).unwrap().folder, "Дом");
+        // Переименование: свой регистр, потом слияние с соседней.
+        n.rename_folder("Дом", "дом").unwrap();
+        assert_eq!(n.get(&b.id).unwrap().folder, "дом");
+        n.rename_folder("дом", "Работа").unwrap();
+        assert_eq!(n.find_in(Some("Работа"), "", 9).len(), 2);
+        assert!(n.rename_folder("Работа", " ").is_err());
+        // Опустевшая остаётся, в том числе после перезапуска.
+        n.set_folder(&a.id, "").unwrap();
+        n.delete(&b.id).unwrap();
+        drop(n);
+        let n = Notes::open(&d.0).unwrap();
+        assert_eq!(
+            n.folders(),
+            [one("Пустая папка", 0), one("Работа", 0), one("", 1)]
+        );
+        // Убранная папка заметки оставляет.
+        n.set_folder(&a.id, "Работа").unwrap();
+        n.remove_folder("Работа").unwrap();
+        assert_eq!(n.folders(), [one("Пустая папка", 0), one("", 1)]);
+        assert_eq!(n.find_in(Some(""), "", 9)[0].id, a.id);
+        assert!(n.set_folder(&b.id, "Нет").is_err());
+        assert_eq!(n.folders().len(), 2);
+        let long = n.create_folder(&"я".repeat(200)).unwrap();
+        assert_eq!(long.chars().count(), MAX_FOLDER_CHARS);
+    }
+
+    /// Папка уходит в группу записью об удалённой заметке, а сервер такие
+    /// чистит: раз в месяц её надо послать снова.
+    #[test]
+    fn folder_reaches_group_and_is_refreshed() {
+        let (d, e) = (Tmp::new(), Tmp::new());
+        let n = Notes::open(&d.0).unwrap();
+        n.create_folder("Дом").unwrap();
+        let sent = out(&n);
+        let (id, _, rec) = sent[0].clone();
+        assert!(rec.deleted && rec.lines.is_empty());
+        assert!(rec.sealed_len().unwrap() < 1024);
+        assert!(n.accepted(&id, 1, rec.clone()));
+        assert!(out(&n).is_empty());
+        let other = Notes::open(&e.0).unwrap();
+        other.create_folder("дом").unwrap();
+        assert!(matches!(
+            other.page([1; 16], vec![incoming(id, 1, rec.clone())]),
+            Page::Restarted | Page::Applied { .. }
+        ));
+        other.broadcast(incoming(id, 1, rec.clone()));
+        // Заведённые порознь «Дом» и «дом» — одна папка.
+        assert_eq!(other.folders().len(), 2);
+        // Прошло сто дней.
+        let old = crate::history::now_ms() - 100 * 24 * 3600 * 1000;
+        {
+            let mut b = n.lock();
+            let mut r = b.notes[&id].clone();
+            r.mine.at_ms = old;
+            r.base = Some(r.mine.clone());
+            n.commit(&mut b, id, r).unwrap();
+        }
+        assert!(out(&n).is_empty());
+        drop(n);
+        let n = Notes::open(&d.0).unwrap();
+        assert_eq!(n.folders()[0].0, "Дом");
+        assert_eq!(out(&n).len(), 1);
     }
 
     #[test]

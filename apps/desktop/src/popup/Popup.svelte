@@ -2,7 +2,7 @@
   import { deviceName, isMac, keys } from '../lib/platform'
   import { onMount, tick } from 'svelte'
   import { listen } from '@tauri-apps/api/event'
-  import { api, type Entry, type FileInfo, type KindFilter, type NoteRow, type Opened, type PinnedDelete, type Settings, type Transfer } from '../lib/api'
+  import { api, type Entry, type FileInfo, type Folder, type KindFilter, type NoteRow, type Opened, type PinnedDelete, type Settings, type Transfer } from '../lib/api'
   import { canNote, deleteChoices, noteChanged, removeAction } from '../lib/pins'
   import NoteEdit from '../lib/NoteEdit.svelte'
   import { applyTheme } from '../lib/theme'
@@ -21,6 +21,7 @@
   import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener'
   import NoteEditor from '../notes/NoteEditor.svelte'
   import NoteRows from '../notes/NoteRows.svelte'
+  import FolderStrip from '../notes/FolderStrip.svelte'
   import type { Note } from '../notes/sync'
   import { plain } from '../notes/md'
 
@@ -545,7 +546,11 @@
   // Справа всегда открыт редактор: выбранной заметки или новой.
   let notes = $state.raw<NoteRow[]>([])
   let moreNotes = $state(false)
-  let open = $state.raw<{ key: number; id: string | null; note: Note | null; focus: boolean } | null>(null)
+  let folders = $state.raw<Folder[]>([])
+  /** Открытая папка: null — все заметки, '' — без папки. */
+  let folder = $state<string | null>(null)
+  const named = $derived(folders.filter((f) => f.name))
+  let open = $state.raw<{ key: number; id: string | null; note: Note | null; focus: boolean; folder: string } | null>(null)
   let noteSide = $state<'left' | 'right'>('right')
   let noteEditor: ReturnType<typeof NoteEditor> | undefined = $state()
   /** Какая заметка была открыта в прошлый раз: к ней вкладка и вернётся. */
@@ -556,8 +561,14 @@
   async function loadNotes() {
     const g = ++notesGen
     try {
-      const res = await api.notesList(query)
+      const res = await api.notesList(query, folder)
       if (g !== notesGen || tab !== 'notes') return
+      folders = res.folders
+      // Открытую папку переименовали или убрали, может быть на другом устройстве.
+      if (folder && !folders.some((f) => f.name === folder)) {
+        folder = null
+        return loadNotes()
+      }
       notes = res.rows
       moreNotes = res.more
       if (loadFailed) error = ''
@@ -584,7 +595,7 @@
       const note = await api.noteGet(id)
       // Пока читалась, выбрали другую или ушли с вкладки.
       if (key !== noteKey || tab !== 'notes') return
-      if (note) open = { key, id, note, focus }
+      if (note) open = { key, id, note, focus, folder: '' }
       else noteGone()
     } catch (e) {
       error = String(e)
@@ -592,7 +603,81 @@
   }
 
   function newNote(focus = true) {
-    open = { key: ++noteKey, id: null, note: null, focus }
+    open = { key: ++noteKey, id: null, note: null, focus, folder: folder ?? '' }
+  }
+
+  function setFolder(name: string | null) {
+    folder = name
+    // Справа остаётся открытая заметка, если она есть и в этой папке.
+    open = null
+    noteKey++
+    void loadNotes()
+    input?.focus()
+  }
+
+  function cycleFolder(d: number) {
+    if (!named.length) return
+    const loose = folders.some((f) => !f.name && f.count)
+    const order = [null, ...named.map((f) => f.name), ...(loose || folder === '' ? [''] : [])]
+    setFolder(order[(order.indexOf(folder) + d + order.length) % order.length])
+  }
+
+  async function moveToFolder(id: string, name: string) {
+    closeMenu()
+    try {
+      await api.noteSetFolder(id, name)
+      // Из открытой папки заметка ушла: справа следующая.
+      if (folder !== null && folder !== name && open?.id === id) setFolder(folder)
+    } catch (e) {
+      error = String(e)
+    }
+  }
+
+  /** Имя введено: новая папка (сразу с заметкой, если меню от неё) или другое имя. */
+  async function nameFolder(e: SubmitEvent) {
+    e.preventDefault()
+    if (!menu || !folderText.trim()) return
+    const { note, folder: from } = menu
+    const name = folderText
+    closeMenu()
+    try {
+      if (from) {
+        await api.noteFolderRename(from, name)
+        if (folder === from) setFolder(name.trim().replace(/\s+/g, ' '))
+      } else {
+        const made = await api.noteFolderCreate(name)
+        if (note) await moveToFolder(note, made)
+        else setFolder(made)
+      }
+    } catch (err) {
+      error = String(err)
+    }
+  }
+  let folderText = $state('')
+
+  function askFolderName(from?: string) {
+    if (!menu) return
+    folderText = from ?? ''
+    showMenu({ ...menu, folder: from, kind: 'folder-name' }, true)
+  }
+
+  async function removeFolder(name: string) {
+    closeMenu()
+    try {
+      await api.noteFolderRename(name, null)
+    } catch (e) {
+      error = String(e)
+    }
+  }
+
+  function noteMenu(id: string | null | undefined, kind: 'note-actions' | 'note-folder', at = rowAnchor(id)) {
+    if (id) showMenu({ entry: null, note: id, x: at.x, y: at.y, kind }, true, at.top)
+  }
+
+  /** Под строкой заметки в списке. */
+  function rowAnchor(id: string | null | undefined): Anchor {
+    const r = document.querySelector(`[data-id="${id}"]`)?.getBoundingClientRect()
+    return { x: r ? r.left + 24 : 24, y: r ? r.bottom - 6 : 60 }
   }
 
   /** Заметку удалили здесь или на другом устройстве. */
@@ -654,10 +739,7 @@
 
   function askNoteRemove(id: string | null | undefined, at?: Anchor) {
     if (!id) return
-    if (!at) {
-      const r = document.querySelector(`[data-id="${id}"]`)?.getBoundingClientRect()
-      at = { x: r ? r.left + 24 : 24, y: r ? r.bottom - 6 : 60 }
-    }
+    at ??= rowAnchor(id)
     showMenu({ entry: null, note: id, x: at.x, y: at.y, kind: 'note-delete' }, true, at.top)
   }
 
@@ -711,7 +793,9 @@
   function notesKey(e: KeyboardEvent) {
     // В редакторе клавиши его: Esc возвращает в поиск (NoteEditor).
     if ((e.target as HTMLElement | null)?.closest?.('.preview-pane')) return
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') moveNote(e.key === 'ArrowDown' ? 1 : -1)
+    if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) cycleFolder(e.key === 'ArrowRight' ? 1 : -1)
+    else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) noteMenu(open?.id, 'note-actions')
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') moveNote(e.key === 'ArrowDown' ? 1 : -1)
     else if (e.key === 'Enter') noteEditor?.focus()
     else if (e.key === 'Escape') void api.hidePopup()
     else if (e.key === 'Tab') void goTab(e.shiftKey ? 'pinned' : 'all')
@@ -958,9 +1042,10 @@
   // Меню по правому клику: координаты в окне и запись, к которой оно.
   // 'delete' — выбор, как убрать закреплённую запись.
   // 'note' — в какую заметку добавить, 'note-ask' — согласие для записи
-  // «только здесь», 'note-delete' — удаление заметки `note`.
-  type MenuKind = 'actions' | 'delete' | 'pin' | 'note' | 'note-ask' | 'note-delete'
-  type Menu = { x: number; y: number; entry: Entry | null; note: string | null; kind: MenuKind }
+  // «только здесь», 'note-delete' — удаление заметки `note`, 'note-folder' — в
+  // какую папку её положить. 'folder-*' — про папку `folder`.
+  type MenuKind = 'actions' | 'delete' | 'pin' | 'note' | 'note-ask' | 'note-delete' | 'note-actions' | 'note-folder' | 'folder' | 'folder-name' | 'folder-remove'
+  type Menu = { x: number; y: number; entry: Entry | null; note: string | null; kind: MenuKind; folder?: string }
   let menu = $state<Menu | null>(null)
   let menuEl: HTMLElement | undefined = $state()
 
@@ -978,7 +1063,10 @@
     const nx = Math.max(4, Math.min(x, window.innerWidth - r.width - 4))
     const ny = y + r.height > window.innerHeight - 4 ? Math.max(4, top - r.height) : y
     menu = { ...m, x: nx, y: ny }
-    if (keyboard) menuEl.querySelector<HTMLButtonElement>('button')?.focus()
+    if (!keyboard) return
+    const first = menuEl.querySelector<HTMLElement>('input, button')
+    first?.focus()
+    if (first instanceof HTMLInputElement) first.select()
   }
 
   function closeMenu() {
@@ -1000,6 +1088,8 @@
 
   /** Стрелки внутри меню переходят между пунктами, Esc и Tab закрывают. */
   function menuKey(e: KeyboardEvent) {
+    // Enter и Esc при наборе иероглифов — методу ввода (как в onKey).
+    if (e.isComposing || e.keyCode === 229) return
     const buttons = [...(menuEl?.querySelectorAll<HTMLButtonElement>('button') ?? [])]
     const i = buttons.indexOf(document.activeElement as HTMLButtonElement)
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -1182,6 +1272,7 @@
     info = ''
     if (what?.note) {
       lastNote = what.id
+      folder = null
       await goTab('notes', !what.id)
       noteEditor?.focus()
       return
@@ -1328,9 +1419,31 @@
     {/if}
 
     {#if tab === 'notes'}
+      {#if named.length}
+        <FolderStrip
+          {folders}
+          selected={folder}
+          onselect={setFolder}
+          onmenu={(name, x, y) => showMenu({ entry: null, note: null, folder: name, x, y, kind: 'folder' }, true)}
+          onnew={(el) => {
+            const at = below(el)!
+            folderText = ''
+            showMenu({ entry: null, note: null, x: at.x, y: at.y, kind: 'folder-name' }, true, at.top)
+          }}
+        />
+      {/if}
       {#if notes.length === 0}
         <div class="empty">
-          <p>{query ? t('Ничего не нашлось по «{query}»', { query }) : t('Здесь появятся ваши заметки. Они видны на всех устройствах группы')}</p>
+          {#if query && folder !== null}
+            <p>{folder ? t('В папке «{folder}» ничего не нашлось по «{query}»', { folder, query }) : t('Без папки ничего не нашлось по «{query}»', { query })}</p>
+            <button onclick={() => setFolder(null)}>{t('Искать во всех заметках')}</button>
+          {:else if query}
+            <p>{t('Ничего не нашлось по «{query}»', { query })}</p>
+          {:else if folder !== null}
+            <p>{t('В этой папке пока пусто. Новая заметка появится здесь')}</p>
+          {:else}
+            <p>{t('Здесь появятся ваши заметки. Они видны на всех устройствах группы')}</p>
+          {/if}
         </div>
       {:else}
         <NoteRows
@@ -1339,7 +1452,7 @@
           selected={open?.id ?? null}
           onselect={(id) => openNote(id)}
           onopen={() => noteEditor?.focus()}
-          onmenu={(id, x, y) => openNote(id).then(() => askNoteRemove(id, { x, y }))}
+          onmenu={(id, x, y) => openNote(id).then(() => noteMenu(id, 'note-actions', { x, y }))}
         />
       {/if}
     {:else if items.length === 0}
@@ -1418,6 +1531,7 @@
             bind:this={noteEditor}
             note={open.note}
             autofocus={open.focus}
+            folder={open.folder}
             onclip={pasteClip}
             oncreated={(id) => {
               if (open) open = { ...open, id }
@@ -1427,6 +1541,7 @@
             ongone={noteGone}
             onescape={() => input?.focus()}
             ondetach={detach}
+            onfolder={(el) => noteMenu(open?.id, 'note-folder', below(el))}
             onremove={(el) => askNoteRemove(open?.id, below(el))}
           />
         {/key}
@@ -1604,13 +1719,57 @@
     class="menu"
     role="menu"
     tabindex="-1"
-    aria-label={menu.kind === 'note-delete' ? t('Удалить заметку') : menu.kind.startsWith('note') ? t('В заметку') : menu.kind === 'delete' ? t('Убрать закреплённую запись') : menu.kind === 'pin' ? t('Закрепить и залить') : undefined}
+    aria-label={menu.kind.startsWith('folder') ? t('Папка') : menu.kind === 'note-actions' ? t('Заметка') : menu.kind === 'note-folder' ? t('В папку') : menu.kind === 'note-delete' ? t('Удалить заметку') : menu.kind.startsWith('note') ? t('В заметку') : menu.kind === 'delete' ? t('Убрать закреплённую запись') : menu.kind === 'pin' ? t('Закрепить и залить') : undefined}
     bind:this={menuEl}
     style:left="{menu.x}px"
     style:top="{menu.y}px"
     onkeydown={menuKey}
   >
-    {#if menu.kind === 'note-delete'}
+    {#if menu.kind === 'note-actions'}
+      {@const id = menu.note!}
+      {@const at = { x: menu.x, y: menu.y }}
+      <button role="menuitem" onclick={() => (closeMenu(), detach())}>{t('Открепить заметку')}</button>
+      <button role="menuitem" onclick={() => noteMenu(id, 'note-folder', at)}>{t('В папку')}<kbd>›</kbd></button>
+      <hr />
+      <button role="menuitem" class="danger" onclick={() => askNoteRemove(id, at)}>{t('Удалить')}<kbd>{isMac ? '⌘⌫' : 'Del'}</kbd></button>
+    {:else if menu.kind === 'note-folder'}
+      {@const id = menu.note!}
+      {@const now = notes.find((n) => n.id === id)?.folder ?? ''}
+      <p class="menu-head">{t('В папку')}</p>
+      {#if named.length}
+        <div class="menu-list">
+          {#each named as f (f.name)}
+            <button role="menuitemradio" aria-checked={f.name === now} onclick={() => moveToFolder(id, f.name)}
+              ><span class="cut">{f.name}</span>{#if f.name === now}<span class="tick">✓</span>{/if}</button
+            >
+          {/each}
+        </div>
+        <hr />
+      {/if}
+      {#if now}<button role="menuitem" onclick={() => moveToFolder(id, '')}>{t('Без папки')}</button>{/if}
+      <button role="menuitem" onclick={() => askFolderName()}>{t('Новая папка…')}</button>
+    {:else if menu.kind === 'folder'}
+      {@const name = menu.folder!}
+      <button role="menuitem" onclick={() => askFolderName(name)}>{t('Переименовать…')}</button>
+      <hr />
+      <button role="menuitem" class="danger" onclick={() => menu && showMenu({ ...menu, kind: 'folder-remove' }, true)}>{t('Убрать папку…')}</button>
+    {:else if menu.kind === 'folder-name'}
+      <form class="folder-name" onsubmit={nameFolder}>
+        <input
+          bind:value={folderText}
+          maxlength="40"
+          spellcheck="false"
+          placeholder={t('Имя папки')}
+          aria-label={t('Имя папки')}
+        />
+        <button disabled={!folderText.trim()}>{menu.folder ? t('Переименовать') : t('Создать')}</button>
+      </form>
+    {:else if menu.kind === 'folder-remove'}
+      {@const name = menu.folder!}
+      <p class="menu-head wrap">{t('Убрать папку «{name}» на всех устройствах? Заметки останутся, без папки.', { name })}</p>
+      <button role="menuitem" class="danger" onclick={() => removeFolder(name)}>{t('Убрать')}</button>
+      <button role="menuitem" onclick={closeMenu}>{t('Оставить')}</button>
+    {:else if menu.kind === 'note-delete'}
       {@const id = menu.note!}
       <p class="menu-head">{t('Удалить заметку на всех устройствах группы?')}</p>
       <button role="menuitem" class="danger" onclick={() => removeNote(id)}>{t('Удалить')}</button>
@@ -1723,6 +1882,35 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  /* Папок может быть много, а окно маленькое. */
+  .menu-list {
+    display: flex;
+    flex-direction: column;
+    max-height: 210px;
+    overflow-y: auto;
+  }
+  .menu .tick {
+    color: var(--c-accent);
+  }
+  .menu .folder-name {
+    display: flex;
+    gap: 4px;
+  }
+  .folder-name input {
+    width: 168px;
+    padding: 5px 8px;
+    border: 1px solid var(--c-border);
+    border-radius: var(--radius-s);
+    background: var(--c-bg);
+    color: var(--c-text);
+    font: inherit;
+  }
+  .folder-name input:focus {
+    outline: 1px solid var(--c-accent);
+  }
+  .menu .folder-name button:disabled {
+    color: var(--c-muted);
   }
   .menu-head.wrap {
     max-width: 240px;
@@ -1929,9 +2117,23 @@
     flex: 1;
     display: grid;
     place-items: center;
+    align-content: center;
+    gap: var(--space-2);
     text-align: center;
     color: var(--c-muted);
     padding: var(--space-5);
+  }
+  .empty button {
+    padding: 4px 10px;
+    border: 1px solid var(--c-border);
+    border-radius: var(--radius-s);
+    background: none;
+    color: var(--c-text);
+    font: inherit;
+    cursor: pointer;
+  }
+  .empty button:hover {
+    background: var(--c-hover);
   }
   .access {
     display: flex;

@@ -47,7 +47,9 @@
     ongone,
     onescape,
     ondetach,
+    onfolder,
     onremove,
+    folder = '',
   }: {
     /** null — новая: на диске появится с первой буквой. */
     note: Note | null
@@ -60,7 +62,10 @@
     ongone?: () => void
     onescape?: () => void
     ondetach?: () => void
+    onfolder?: (at: HTMLElement) => void
     onremove?: (at: HTMLElement) => void
+    /** Папка, в которой появится новая заметка. */
+    folder?: string
   } = $props()
 
   let host: HTMLDivElement
@@ -344,7 +349,15 @@
       },
     })
     view = v
-    const s = new NoteSync({ get: api.noteGet, save: api.noteSave, remove: api.noteDelete }, {
+    // Папка берётся на момент открытия: недописанная заметка сохраняется уже
+    // после того, как выбрали другую.
+    const into = folder
+    const store = {
+      get: api.noteGet,
+      save: (id: string | null, seen: Line[], lines: Line[]) => api.noteSave(id, seen, lines, into),
+      remove: api.noteDelete,
+    }
+    const s = new NoteSync(store, {
       read: () => toLines(v.state.doc),
       apply(lines) {
         const tr = replaceDoc(v.state, lines)
@@ -418,7 +431,10 @@
 {#if !compact}
   <div class="acts">
     <button onclick={fromClipboard}>{t('Из буфера')}</button>
-    <button class="icon push" disabled={save === 'new'} title={t('Открепить заметку')} aria-label={t('Открепить заметку')} onclick={ondetach}>
+    <button class="icon push" disabled={save === 'new'} title={t('В папку')} aria-label={t('В папку')} onclick={(e) => onfolder?.(e.currentTarget)}>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h6l2 2h8v10H4z" /></svg>
+    </button>
+    <button class="icon" disabled={save === 'new'} title={t('Открепить заметку')} aria-label={t('Открепить заметку')} onclick={ondetach}>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 5h6v6M19 5l-8 8M10 6H5v13h13v-5" /></svg>
     </button>
     <button
