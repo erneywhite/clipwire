@@ -40,6 +40,14 @@ jobs:
     outputs:
       id: ${{ steps.r.outputs.id }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Записан ли в программе новый выпуск сервера
+        run: |
+          # checkout превращает аннотированный тег в лёгкий, а нужно сообщение.
+          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          python3 .github/scripts/server_release.py --tag "$TAG"
       - id: r
         name: Черновик релиза
         env:

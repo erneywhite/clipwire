@@ -708,7 +708,8 @@ The **About** page shows the version and the update check, and below it a status
 connection to the server and how it runs (direct over UDP or through the relay, with latency),
 the server version (highlighted, with a one-time notification, when the server lacks a protocol
 feature the app needs and its image should be updated; a release that changed only the app does
-not ask for that),
+not ask for that; if the protocol still fits but a newer server image is recommended, the row
+names the version and the reason),
 when an item last went out and came in, the group's file storage, how many entries the history
 has on this device and how much space downloaded files take, how many items and files of the
 group sit on the server, how much of the server's quota for files is used
@@ -966,7 +967,8 @@ Both compose files cap the container at 1 GB of memory (`mem_limit`) and keep at
 files of 10 MB. With large groups and many images the memory limit can be raised.
 
 **Updating:** pull the new image and recreate the container. When the app needs a newer
-server protocol, About shows it next to the server version and you get a notification once.
+server protocol, About shows it next to the server version and you get a notification once. A newer image that is
+merely recommended is named in About with the reason, without a notification.
 
 **Checking from outside:** `cargo run -p clipwire-server --example probe -- cwserver2-…` connects
 two clients through the relay, sends an encrypted item between them and shows which path the

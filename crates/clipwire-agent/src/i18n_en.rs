@@ -159,6 +159,11 @@ pub static EN: &[(&str, &str)] = &[
         "Вставьте закрытый ключ или выберите файл",
         "Paste the private key or choose a file",
     ),
+    // server_release.rs
+    (
+        "заметки, общие для всех устройств группы",
+        "notes shared by all devices in the group",
+    ),
     ("Неизвестный способ входа", "Unknown sign-in method"),
     (
         "Неизвестное хранилище «{other}»",

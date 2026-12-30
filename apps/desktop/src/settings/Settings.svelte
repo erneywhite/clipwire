@@ -1318,6 +1318,9 @@
               <span>{t('Версия сервера')}</span>
               <span class="tone" data-tone={serverVersionLabel(stats.link).tone}>{serverVersionLabel(stats.link).text}</span>
             </div>
+            {#if stats.link.server_advice}
+              <p class="hint advice">{t('Что нового на сервере {version}: {reason}. Обновите образ сервера.', stats.link.server_advice)}</p>
+            {/if}
           {/if}
           {#if configured && stats}
             <div class="kv">
@@ -1625,6 +1628,9 @@
     font-size: var(--text-s);
     color: var(--c-muted);
     margin: 0;
+  }
+  .hint.advice {
+    padding-bottom: 11px;
   }
   .hint.outside {
     margin: 0 2px var(--space-2);

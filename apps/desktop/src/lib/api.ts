@@ -216,6 +216,8 @@ export interface Link {
   server_version: string | null
   /** Сервер старше приложения: образ пора обновить. */
   server_outdated: boolean
+  /** До какого выпуска стоит обновить образ и зачем; null — сервер не старше. */
+  server_advice: { version: string; reason: string } | null
   client_version: string
 }
 
