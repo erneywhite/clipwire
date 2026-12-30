@@ -7,6 +7,7 @@
 
 use clipwire_agent::devices::{self, Controller, DeviceView, RekeyNotice};
 use clipwire_agent::i18n::{tr, trf};
+use clipwire_agent::server_release;
 use clipwire_core::{DeviceId, GroupId, GroupKey};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
@@ -126,8 +127,17 @@ pub struct LinkDto {
     pub server_version: Option<String>,
     /// Сервер старше этого приложения: образ пора обновить.
     pub server_outdated: bool,
+    /// Выпуск, до которого стоит обновить сервер, и зачем
+    /// (`server_release`); `None` — сервер не старше.
+    pub server_advice: Option<ServerAdvice>,
     /// Версия приложения — для подписи «обновите до …».
     pub client_version: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ServerAdvice {
+    pub version: &'static str,
+    pub reason: &'static str,
 }
 
 #[tauri::command]
@@ -167,6 +177,12 @@ pub async fn stats_overview(app: AppHandle) -> StatsDto {
                 // По протоколу, а не по версии: выпуск без изменений сервера
                 // плашку «обновите образ» не вызывает.
                 server_outdated: clipwire_core::proto::server_outdated(l.server_protocol),
+                server_advice: server_release::advised(l.server_version.as_deref()).then(|| {
+                    ServerAdvice {
+                        version: server_release::VERSION,
+                        reason: server_release::reason(),
+                    }
+                }),
                 server_version: l.server_version,
                 client_version: client,
             }

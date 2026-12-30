@@ -55,12 +55,19 @@ export function pinsLabel(p: PinStats, { bytesLabel }: Fmt): { text: string; ton
   return { text: `${count} · ${size}`, tone: fillTone(Math.max(byCount, byBytes)) }
 }
 
-/** Версия сервера: «0.3.1», «0.3.0 · обновите образ до 0.3.1». */
+/** Версия сервера: «0.3.1», «0.3.0 · обновите образ до 0.3.1», а если протокол
+ *  тот же — «0.11.1 · рекомендуется 0.12.0». */
 export function serverVersionLabel(link: {
   server_version: string | null
   server_outdated: boolean
+  server_advice: { version: string } | null
   client_version: string
 }): { text: string; tone: Tone } {
+  if (!link.server_outdated && link.server_advice)
+    return {
+      text: t('{server} · рекомендуется {version}', { server: link.server_version ?? '—', version: link.server_advice.version }),
+      tone: 'warn',
+    }
   if (!link.server_outdated) return { text: link.server_version ?? '—', tone: 'ok' }
   const text = link.server_version
     ? t('{server} · обновите образ до {client}', { server: link.server_version, client: link.client_version })

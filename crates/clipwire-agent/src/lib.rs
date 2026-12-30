@@ -30,6 +30,7 @@ pub mod read_budget;
 pub mod reminders;
 pub mod rich_text;
 pub mod secret;
+pub mod server_release;
 pub mod service;
 pub mod settings;
 pub mod source_app;

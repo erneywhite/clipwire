@@ -49,4 +49,6 @@ jobs:
         working-directory: apps/desktop
       # Сборщик latest.json для выпуска (release.yml, задание publish).
       - if: runner.os == 'Linux'
-        run: python3 .github/scripts/latest_json.py --self-test
+        run: |
+          python3 .github/scripts/latest_json.py --self-test
+          python3 .github/scripts/server_release.py --self-test
