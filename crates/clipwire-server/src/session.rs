@@ -13,7 +13,7 @@ use clipwire_core::delete::MAX_DELETE_BYTES;
 use clipwire_core::proto::io::{FrameReader, IoError, read_msg_limited, write_msg};
 use clipwire_core::proto::{
     ClientMsg, ServerMsg, knows_admin, knows_deletes, knows_devices_changed, knows_group_admins,
-    knows_group_invites, knows_notes, knows_pins, knows_server_info,
+    knows_group_invites, knows_note_files, knows_notes, knows_pins, knows_server_info,
 };
 use clipwire_core::storage::MAX_CONFIG_BYTES;
 use clipwire_core::{DeviceId, GroupId, ItemId, JoinSecret, SealedItem};
@@ -108,6 +108,9 @@ impl Limits {
                 max_records: guards.note_max,
                 max_bytes: guards.note_bytes,
                 max_total_bytes: guards.note_total_bytes,
+                pin_bytes: guards.pin_bytes,
+                blob_quota: config.blob_quota,
+                not_before_ms: 0,
             },
         }
     }
@@ -159,6 +162,18 @@ impl Shared {
 
     pub fn not_before_ms(&self) -> i64 {
         now_ms() - self.limits().ttl.as_millis() as i64
+    }
+
+    /// Пределы заметок вместе с пределами файлов, которые администратор мог
+    /// поменять на ходу.
+    pub fn note_quota(&self) -> crate::store::NoteQuota {
+        let l = self.limits();
+        crate::store::NoteQuota {
+            pin_bytes: l.pin_quota.max_bytes,
+            blob_quota: l.blob_quota,
+            not_before_ms: self.not_before_ms(),
+            ..l.note_quota
+        }
     }
 }
 
@@ -733,6 +748,14 @@ async fn serve(
                         let epoch = shared.store.pin_epoch(&group)?;
                         let (records, more) = shared.store.notes_since(&group, rev)?;
                         send_msg(&mut send, &ServerMsg::Notes { epoch, records, more }).await?;
+                    }
+                    Some(ClientMsg::NoteFiles { note_id, rev, blobs }) => {
+                        if !knows_note_files(conn.alpn()) {
+                            bail!("сообщение clipwire/15 по старому протоколу");
+                        }
+                        if let Some(reply) = crate::notes::set_files(shared, &group, note_id, rev, &blobs)? {
+                            send_msg(&mut send, &reply).await?;
+                        }
                     }
                     Some(ClientMsg::GetNoteStats) => {
                         need_notes_alpn(conn)?;

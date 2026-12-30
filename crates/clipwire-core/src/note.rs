@@ -19,6 +19,7 @@ use hkdf::Hkdf;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
+use crate::blob::BlobId;
 use crate::crypto::{GroupId, GroupKey};
 use crate::item::{DeviceId, Ext, ExtList};
 
@@ -41,6 +42,9 @@ pub mod kind {
     pub const TASK: u16 = 1;
     /// Вставка из буфера или блок кода: текст с переносами.
     pub const CLIP: u16 = 2;
+    /// Файл или картинка: [`super::NoteFile`] в метке `line_ext::FILE`, в
+    /// тексте строки — имя (его видят версии, которые файлов не знают).
+    pub const FILE: u16 = 3;
 }
 
 /// Метки [`Ext`] строки. Свои номера, с `item::ext` не связаны.
@@ -54,6 +58,8 @@ pub mod line_ext {
     pub const DUE: u16 = 3;
     /// Напоминание отложили: [`super::Snooze`]. Срок при этом остаётся прежним.
     pub const SNOOZE: u16 = 4;
+    /// Файл строки: [`super::NoteFile`].
+    pub const FILE: u16 = 5;
 }
 
 /// Метки [`Ext`] заметки целиком. Свои номера, с [`line_ext`] не связаны.
@@ -107,6 +113,25 @@ pub struct Snooze {
     /// Какой срок отложили ([`Due::minutes`]). Метки сливаются по одной, и без
     /// этого «отложить» с одного устройства пережило бы «Готово» с другого.
     pub due: i64,
+}
+
+/// Файл заметки (метка `line_ext::FILE`). Сам файл лежит в хранилище группы
+/// зашифрованным под `blob`, как файлы истории ([`crate::blob`]); ключ файла
+/// выводится из ключа группы, поэтому после его смены файл заливают заново
+/// под тем же `blob`, а заметка не меняется. Поля не добавлять (postcard их
+/// не переживёт), новое — отдельной меткой [`line_ext`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteFile {
+    pub name: String,
+    /// Байты; у папки — сумма её файлов.
+    pub size: u64,
+    pub is_dir: bool,
+    /// Размеры картинки в пикселях, иначе 0.
+    pub width: u32,
+    pub height: u32,
+    pub blob: BlobId,
+    /// Размер передаваемого потока: у папки это её архив.
+    pub blob_size: u64,
 }
 
 /// Случайный id заметки.
@@ -167,6 +192,18 @@ impl Line {
             ext: Vec::new(),
         })
     }
+
+    /// Файл строки. Метка у строки другого вида не в счёт.
+    pub fn file(&self) -> Option<NoteFile> {
+        self.ext_get(line_ext::FILE)
+            .filter(|_| self.kind == kind::FILE)
+    }
+
+    pub fn new_file(file: &NoteFile) -> Result<Self, NoteError> {
+        let mut l = Self::new(kind::FILE, file.name.clone())?;
+        l.ext_set(line_ext::FILE, file);
+        Ok(l)
+    }
 }
 
 impl ExtList for Line {
@@ -210,6 +247,11 @@ impl Note {
     /// записал, не важно.
     pub fn same_content(&self, other: &Note) -> bool {
         self.deleted == other.deleted && self.lines == other.lines && self.ext == other.ext
+    }
+
+    /// Файлы заметки по порядку строк.
+    pub fn files(&self) -> impl Iterator<Item = NoteFile> + '_ {
+        self.lines.iter().filter_map(Line::file)
     }
 
     /// Папка, в которой лежит заметка. Самой папки может уже не быть.
@@ -740,6 +782,27 @@ mod tests {
         // Одну метку сняли у себя, вторую поменяли там.
         assert_eq!(merge_ext(&base, &[e(2, 1)], &[e(1, 1), e(2, 2)]), [e(2, 2)]);
         assert_eq!(merge_ext(&[], &[e(1, 1)], &[e(2, 1)]), [e(1, 1), e(2, 1)]);
+    }
+
+    /// Файл переживает правку из версии, которая вида строки не знает: она
+    /// вернёт вид и метки как есть, а поменять может только текст.
+    #[test]
+    fn file_line_survives_unknown_editor() {
+        let f = NoteFile {
+            name: "план.png".into(),
+            size: 10,
+            is_dir: false,
+            width: 4,
+            height: 3,
+            blob: BlobId([5; 16]),
+            blob_size: 10,
+        };
+        let mut l = Line::new_file(&f).unwrap();
+        assert_eq!(l.text, "план.png");
+        l.text = "другое имя".into();
+        assert_eq!(l.file(), Some(f));
+        l.kind = kind::TEXT;
+        assert_eq!(l.file(), None);
     }
 
     #[test]
