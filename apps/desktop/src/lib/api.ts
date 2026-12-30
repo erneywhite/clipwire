@@ -655,6 +655,12 @@ export interface Opened {
   id: string | null
 }
 
+/** Папка заметок. Пустое имя — заметки без папки. */
+export interface Folder {
+  name: string
+  count: number
+}
+
 /** Заметка в списке (`notes_list`). */
 export interface NoteRow {
   id: string
@@ -668,6 +674,8 @@ export interface NoteRow {
   at_ms: number
   /** Ближайший срок несделанного пункта. */
   due: Due | null
+  /** Пусто — без папки. */
+  folder: string
 }
 
 export const api = {  settings: () => invoke<Settings>('get_settings'),
@@ -703,10 +711,18 @@ export const api = {  settings: () => invoke<Settings>('get_settings'),
   pasteAllowed: () => invoke<boolean>('paste_allowed'),
   update: (id: string, text: string) => invoke<void>('history_update', { id, text }),
   preview: (open: boolean) => invoke<'left' | 'right'>('popup_preview', { open }),
-  notesList: (query: string) => invoke<{ rows: NoteRow[]; more: boolean }>('notes_list', { query }),
+  /** `folder`: null — все заметки, '' — без папки. */
+  notesList: (query: string, folder: string | null = null) =>
+    invoke<{ rows: NoteRow[]; folders: Folder[]; more: boolean }>('notes_list', { query, folder }),
+  noteSetFolder: (id: string, folder: string) => invoke<void>('note_set_folder', { id, folder }),
+  noteFolderCreate: (name: string) => invoke<string>('note_folder_create', { name }),
+  /** `to: null` — убрать папку, заметки останутся. */
+  noteFolderRename: (from: string, to: string | null) => invoke<void>('note_folder_rename', { from, to }),
   noteGet: (id: string) => invoke<Note | null>('note_get', { id }),
   /** `seen` — строки, с которых начата правка; null в ответе — заметку удалили. */
-  noteSave: (id: string | null, seen: Line[], lines: Line[]) => invoke<Note | null>('note_save', { id, seen, lines }),
+  /** `folder` — куда положить новую (`id: null`). */
+  noteSave: (id: string | null, seen: Line[], lines: Line[], folder = '') =>
+    invoke<Note | null>('note_save', { id, seen, lines, folder }),
   reminders: () => invoke<Reminder[]>('reminders_list'),
   /** Высота содержимого окна напоминания: Rust ставит окно в угол и показывает. */
   remindersFit: (height: number) => invoke<void>('reminders_fit', { height }),

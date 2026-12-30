@@ -56,6 +56,24 @@ pub mod line_ext {
     pub const SNOOZE: u16 = 4;
 }
 
+/// Метки [`Ext`] заметки целиком. Свои номера, с [`line_ext`] не связаны.
+///
+/// Папка — тоже запись [`Note`], с `deleted: true` и именем в [`FOLDER_NAME`].
+/// Так её хранят и пересылают сервер и версии, которые о папках не знают, а в
+/// списке заметок у них она не появляется. Убранная папка — та же запись без
+/// имени, заметки со ссылкой на неё лежат без папки.
+///
+/// [`FOLDER_NAME`]: note_ext::FOLDER_NAME
+pub mod note_ext {
+    /// В какой папке заметка: [`super::NoteId`] записи папки.
+    pub const FOLDER: u16 = 1;
+    /// Имя папки, строка.
+    pub const FOLDER_NAME: u16 = 2;
+    /// Когда запись папки освежили, мс Unix. Записи об удалённом сервер
+    /// чистит по сроку, и без правок папка пропала бы вместе с ними.
+    pub const FOLDER_KEEP: u16 = 3;
+}
+
 /// Повторы ([`Due::repeat`]). Незнакомый повтор срабатывает один раз.
 pub mod repeat {
     pub const NONE: u16 = 0;
@@ -160,6 +178,15 @@ impl ExtList for Line {
     }
 }
 
+impl ExtList for Note {
+    fn ext_list(&self) -> &[Ext] {
+        &self.ext
+    }
+    fn ext_list_mut(&mut self) -> &mut Vec<Ext> {
+        &mut self.ext
+    }
+}
+
 /// Заметка целиком: то, что лежит внутри шифротекста.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Note {
@@ -183,6 +210,34 @@ impl Note {
     /// записал, не важно.
     pub fn same_content(&self, other: &Note) -> bool {
         self.deleted == other.deleted && self.lines == other.lines && self.ext == other.ext
+    }
+
+    /// Папка, в которой лежит заметка. Самой папки может уже не быть.
+    pub fn folder(&self) -> Option<NoteId> {
+        self.ext_get(note_ext::FOLDER)
+    }
+
+    pub fn set_folder(&mut self, folder: Option<NoteId>) {
+        match folder {
+            Some(id) => self.ext_set(note_ext::FOLDER, &id),
+            None => self.ext.retain(|e| e.tag != note_ext::FOLDER),
+        }
+    }
+
+    /// Имя, если это запись папки, а не заметка.
+    pub fn folder_name(&self) -> Option<String> {
+        self.ext_get(note_ext::FOLDER_NAME)
+            .filter(|n: &String| self.deleted && !n.is_empty())
+    }
+
+    /// Отличается ли содержимое не больше чем папкой.
+    fn same_but_folder(&self, other: &Note) -> bool {
+        let rest = |n: &Note| {
+            let mut n = n.clone();
+            n.set_folder(None);
+            n
+        };
+        rest(self).same_content(&rest(other))
     }
 
     /// Сколько займёт запечатанная заметка (предел — [`MAX_NOTE_BYTES`]).
@@ -307,6 +362,12 @@ pub fn merge(base: Option<&Note>, mine: &Note, theirs: &Note) -> Result<Note, No
         device: mine.device,
         ext: Vec::new(),
     };
+    if mine.deleted && theirs.deleted {
+        // Так выглядят и папки: их метки сливаются по одной.
+        out.deleted = true;
+        out.ext = merge_ext(base.map_or(&[], |b| &b.ext), &mine.ext, &theirs.ext);
+        return Ok(out);
+    }
     if mine.deleted || theirs.deleted {
         let (gone, kept) = if mine.deleted {
             (mine, theirs)
@@ -314,7 +375,8 @@ pub fn merge(base: Option<&Note>, mine: &Note, theirs: &Note) -> Result<Note, No
             (theirs, mine)
         };
         // Удаление проходит, если вторая сторона заметку с тех пор не меняла.
-        let src = if base.is_some_and(|b| b.same_content(kept)) {
+        // Перекладывание в папку не в счёт.
+        let src = if base.is_some_and(|b| b.same_but_folder(kept)) {
             gone
         } else {
             kept
@@ -678,5 +740,47 @@ mod tests {
         // Одну метку сняли у себя, вторую поменяли там.
         assert_eq!(merge_ext(&base, &[e(2, 1)], &[e(1, 1), e(2, 2)]), [e(2, 2)]);
         assert_eq!(merge_ext(&[], &[e(1, 1)], &[e(2, 1)]), [e(1, 1), e(2, 1)]);
+    }
+
+    #[test]
+    fn folder_merges_apart_from_text() {
+        let work = Some(NoteId([9; 16]));
+        let base = note(A, 1, &[(1, "a")]);
+        let mut moved = base.clone();
+        moved.set_folder(work);
+        let mut typed = base.clone();
+        typed.lines[0].text = "b".into();
+        for (m, t) in [(&moved, &typed), (&typed, &moved)] {
+            let r = merge(Some(&base), m, t).unwrap();
+            assert_eq!((texts(&r), r.folder()), (vec!["b"], work));
+        }
+        // Удалённую заметку перекладывание не возвращает, а правка возвращает.
+        let gone = Note {
+            deleted: true,
+            lines: vec![],
+            ..base.clone()
+        };
+        assert!(merge(Some(&base), &moved, &gone).unwrap().deleted);
+        assert!(merge(Some(&base), &gone, &moved).unwrap().deleted);
+        moved.lines[0].text = "d".into();
+        let r = merge(Some(&base), &moved, &gone).unwrap();
+        assert_eq!((r.deleted, r.folder()), (false, work));
+    }
+
+    /// Одно устройство переименовало папку, другое в это время её освежило.
+    #[test]
+    fn folder_record_keeps_new_name() {
+        let mut base = note(A, 1, &[]);
+        base.deleted = true;
+        base.ext_set(note_ext::FOLDER_NAME, &"Дом");
+        let mut named = base.clone();
+        named.ext_set(note_ext::FOLDER_NAME, &"Дача");
+        let mut fresh = base.clone();
+        fresh.ext_set(note_ext::FOLDER_KEEP, &5i64);
+        for (m, t) in [(&named, &fresh), (&fresh, &named)] {
+            let r = merge(Some(&base), m, t).unwrap();
+            assert_eq!(r.folder_name().as_deref(), Some("Дача"));
+            assert_eq!(r.ext_get(note_ext::FOLDER_KEEP), Some(5i64));
+        }
     }
 }

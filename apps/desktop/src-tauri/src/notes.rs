@@ -107,11 +107,23 @@ pub struct NoteRowDto {
     at_ms: i64,
     /// Ближайший срок несделанного пункта.
     due: Option<DueDto>,
+    /// Папка; пусто — без папки.
+    folder: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FolderDto {
+    /// Пусто — заметки без папки.
+    name: String,
+    count: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct NoteListDto {
     rows: Vec<NoteRowDto>,
+    /// Все папки по алфавиту, последней — заметки без папки. Поиск на них
+    /// не влияет.
+    folders: Vec<FolderDto>,
     /// Показаны не все подходящие.
     more: bool,
 }
@@ -321,6 +333,7 @@ fn row(v: &View, me: DeviceId, names: &HashMap<DeviceId, String>) -> NoteRowDto 
             .filter_map(|l| l.ext_get::<Due>(line_ext::DUE))
             .min_by_key(|d| d.minutes)
             .and_then(|d| DueDto::of(&d)),
+        folder: v.folder.clone(),
     }
 }
 
@@ -343,15 +356,19 @@ pub(crate) fn changed(app: &AppHandle) {
 // Команды ниже ходят на диск, поэтому выполняются вне главного потока
 // (`async`), хотя сами синхронные.
 
+/// `folder`: `None` — все заметки, пустая строка — без папки.
 #[tauri::command(async)]
-pub fn notes_list(app: AppHandle, query: String) -> NoteListDto {
+pub fn notes_list(app: AppHandle, query: String, folder: Option<String>) -> NoteListDto {
     let state = app.state::<AppState>();
-    let mut found = state.notes.find(&query, MAX_ROWS + 1);
+    let mut found = state.notes.find_in(folder.as_deref(), &query, MAX_ROWS + 1);
     let more = found.len() > MAX_ROWS;
     found.truncate(MAX_ROWS);
     let (me, names) = (state.notes.device(), names(&state));
     NoteListDto {
         rows: found.iter().map(|v| row(v, me, &names)).collect(),
+        folders: (state.notes.folders().into_iter())
+            .map(|(name, count)| FolderDto { name, count })
+            .collect(),
         more,
     }
 }
@@ -364,7 +381,7 @@ pub fn note_get(app: AppHandle, id: String) -> CmdResult<Option<NoteDto>> {
     Ok(v.map(|v| note_dto(&v, &names(&state))))
 }
 
-/// Сохранить правку. `id: None` — завести заметку. `seen` — строки, с которых
+/// Сохранить правку. `id: None` — завести заметку в папке `folder`. `seen` — строки, с которых
 /// редактор начал правку: если заметку тем временем поменяли, правки сливаются.
 /// `None` — заметку удалили на другом устройстве, а здесь её не меняли.
 #[tauri::command(async)]
@@ -373,6 +390,7 @@ pub fn note_save(
     id: Option<String>,
     seen: Vec<LineDto>,
     lines: Vec<LineDto>,
+    folder: Option<String>,
 ) -> CmdResult<Option<NoteDto>> {
     let state = app.state::<AppState>();
     let parse = |v: Vec<LineDto>| v.into_iter().map(line_from).collect::<CmdResult<Vec<_>>>();
@@ -383,7 +401,7 @@ pub fn note_save(
     };
     reminders::roll(&mut lines, reminders::now(), day);
     let v = match id {
-        None => state.notes.create(lines),
+        None => (state.notes).create_in(folder.as_deref().unwrap_or_default(), lines),
         Some(id) => state.notes.save(&note_id(&id)?, &parse(seen)?, lines),
     }
     .map_err(save_error)?;
@@ -391,6 +409,35 @@ pub fn note_save(
     crate::updates::touch(&app);
     changed(&app);
     Ok((!v.note.deleted).then(|| note_dto(&v, &names(&state))))
+}
+
+/// Переложить заметку в папку, пустое имя — убрать из папки.
+#[tauri::command(async)]
+pub fn note_set_folder(app: AppHandle, id: String, folder: String) -> CmdResult<()> {
+    let id = note_id(&id)?;
+    let r = app.state::<AppState>().notes.set_folder(&id, &folder);
+    changed(&app);
+    r.map_err(save_error)
+}
+
+/// Завести пустую папку. Возвращает имя, под которым она теперь есть.
+#[tauri::command(async)]
+pub fn note_folder_create(app: AppHandle, name: String) -> CmdResult<String> {
+    let r = app.state::<AppState>().notes.create_folder(&name);
+    changed(&app);
+    r.map_err(save_error)
+}
+
+/// Переименовать папку; `to: None` — убрать её, заметки останутся без папки.
+#[tauri::command(async)]
+pub fn note_folder_rename(app: AppHandle, from: String, to: Option<String>) -> CmdResult<()> {
+    let notes = &app.state::<AppState>().notes;
+    let r = match to {
+        Some(to) => notes.rename_folder(&from, &to),
+        None => notes.remove_folder(&from),
+    };
+    changed(&app);
+    r.map_err(save_error)
 }
 
 #[tauri::command(async)]
@@ -757,6 +804,7 @@ mod tests {
     fn view(lines: Vec<Line>) -> View {
         View {
             id: NoteId([1; 16]),
+            folder: String::new(),
             note: Note {
                 lines,
                 deleted: false,

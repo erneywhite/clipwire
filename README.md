@@ -162,7 +162,7 @@ On macOS use Cmd instead of Ctrl in the shortcuts below.
 | Right click, Menu key, Shift+F10 | entry menu: paste, preview, edit, add to a note, pin, pin note, delete |
 | Tab | History, then Pinned, then Notes |
 | Ctrl+N | new note |
-| Alt+Left, Alt+Right, the icons next to the tabs | filter: text, links, images, files |
+| Alt+Left, Alt+Right, the icons next to the tabs | filter: text, links, images, files; in Notes, Alt+Left and Alt+Right switch folders |
 | Typing | search |
 
 In the preview you can fix text before pasting: Ctrl+Enter pastes the edited version,
@@ -316,6 +316,13 @@ searches, Enter moves to the editor, Esc goes back.
   line under it; Enter at the start of the block adds a line above it.
 - **Detach note** shows the note in its own window that stays on top. It comes back in the same place
   after Clipwire restarts, and the next detached note opens at the size you last chose.
+
+Notes can be sorted into folders. The folder button under a note, or **Move to folder** in its
+right-click menu, moves the note and creates the first folder. After that a row of folders appears
+under the tabs: scroll it with the mouse wheel, add a folder with **+**. A new note goes into the
+open folder, and search looks inside it. Right-click a folder to rename or remove it; its notes
+stay, without a folder. An empty folder stays until you remove it. Folders are the same on every
+device in the group; versions before folders do not show them but keep them intact.
 
 If two devices change the same note while offline, the changes are merged line by line. When both
 changed the same line, both versions stay, the second one marked with its device.
