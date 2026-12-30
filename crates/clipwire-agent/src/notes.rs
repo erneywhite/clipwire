@@ -161,6 +161,13 @@ pub(crate) struct Incoming {
     pub note: Option<Note>,
 }
 
+fn refresh_folder(n: &mut Note, now: i64) {
+    if n.folder_name().is_some() && n.at_ms < now - FOLDER_REFRESH_MS {
+        n.ext_set(note_ext::FOLDER_KEEP, &now);
+        n.at_ms = now;
+    }
+}
+
 /// Чем кончился разбор страницы.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Page {
@@ -228,12 +235,7 @@ impl Notes {
                         mine: s.mine,
                     };
                     if rec.mine.folder_name().is_some() {
-                        // На диск ляжет, когда примет сервер, а без группы
-                        // чистить папку некому.
-                        if rec.mine.at_ms < now - FOLDER_REFRESH_MS {
-                            rec.mine.ext_set(note_ext::FOLDER_KEEP, &now);
-                            rec.mine.at_ms = now;
-                        }
+                        refresh_folder(&mut rec.mine, now);
                         notes.insert(id, rec);
                         continue;
                     }
@@ -589,8 +591,9 @@ impl Notes {
             return (true, false);
         };
         let Some(cur) = current else {
-            // Запись там уже убрали. Удалённую заново не заводим.
-            if rec.mine.deleted {
+            // Запись там уже убрали. Удалённую заново не заводим, а папка
+            // лежит такой же записью, и чистка по сроку её не отменяет.
+            if rec.mine.deleted && rec.mine.folder_name().is_none() {
                 b.notes.remove(id);
                 let _ = std::fs::remove_file(self.path(id));
             } else {
@@ -690,8 +693,34 @@ impl Notes {
 
     fn keep(&self, b: &mut Book, id: NoteId, rec: Rec) {
         let new = blob_ids(&rec.mine);
-        let old = (b.notes.insert(id, rec)).map_or(Vec::new(), |r| blob_ids(&r.mine));
+        let base = rec.base.clone();
+        let was = b.notes.insert(id, rec);
+        let old = was.as_ref().map_or(Vec::new(), |r| blob_ids(&r.mine));
         self.files.note_changed(&old, &new);
+        let Some(base) = base else { return };
+        let (then, now) = (
+            (was.and_then(|r| r.base)).map_or(Vec::new(), |n| blob_ids(&n)),
+            blob_ids(&base),
+        );
+        if then != now || base.deleted {
+            let mut returned: Vec<NoteFile> = base.files().collect();
+            returned.retain(|f| !then.contains(&f.blob));
+            self.files.base_changed(&id, base.deleted, &returned);
+        }
+    }
+
+    /// Залить файл ещё раз после отказа.
+    pub fn retry_file(&self, blob: BlobId) {
+        self.files.retry(blob);
+        self.wake.notify_one();
+    }
+
+    /// Освежить записи папок: сервер чистит их по сроку, как удалённые заметки
+    /// ([`note_ext::FOLDER_KEEP`]). На диск ляжет, когда примет сервер.
+    pub(crate) fn refresh_folders(&self, now: i64) {
+        for rec in self.lock().notes.values_mut() {
+            refresh_folder(&mut rec.mine, now);
+        }
     }
 
     /// Файлы живых заметок. Файл, который остался только в версии сервера,
@@ -736,7 +765,7 @@ impl Notes {
         (self.lock().notes.iter())
             .filter(|(_, r)| r.rev != 0 && !r.mine.deleted && !r.edited())
             .map(|(id, r)| (*id, r.rev, blob_ids(&r.mine)))
-            .filter(|(id, _, b)| !self.files.is_listed(id, b))
+            .filter(|(id, _, b)| !self.files.is_listed(id, b) && !self.files.is_refused(id, b))
             .collect()
     }
 
@@ -998,6 +1027,16 @@ mod tests {
         drop(n);
         let n = Notes::open(&d.0).unwrap();
         assert_eq!(n.folders()[0].0, "Дом");
+        assert_eq!(out(&n).len(), 1);
+        // Сервер успел вычистить запись: папка остаётся и уходит заново.
+        assert_eq!(n.rejected(&id, None), (true, false));
+        assert_eq!(n.folders()[0].0, "Дом");
+        let again = out(&n);
+        assert_eq!((again.len(), again[0].1), (1, 0));
+        // Программу не перезапускали: освежает начало сессии.
+        assert!(n.accepted(&id, 2, again[0].2.clone()));
+        assert!(out(&n).is_empty());
+        n.refresh_folders(crate::history::now_ms() + 2 * FOLDER_REFRESH_MS);
         assert_eq!(out(&n).len(), 1);
     }
 

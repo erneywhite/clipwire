@@ -510,7 +510,7 @@ pub async fn note_add_entry(
 ) -> CmdResult<Option<AskDto>> {
     let state = app.state::<AppState>();
     let e = entry(&state, &entry_id)?;
-    let mut add = if matches!(e.content, Content::Files(_) | Content::Image { .. }) {
+    let add = if matches!(e.content, Content::Files(_) | Content::Image { .. }) {
         match note_files::attach(&app, Source::Entry { id: entry_id }, confirmed).await? {
             Ok(lines) => lines,
             Err(ask) => return Ok(Some(ask)),
@@ -522,24 +522,51 @@ pub async fn note_add_entry(
         }
         vec![line]
     };
-    match note {
-        None => state
-            .notes
-            .create(with_entry(vec![], add).map_err(save_error)?),
-        Some(id) => {
-            let id = note_id(&id)?;
-            let cur = state.notes.get(&id).ok_or(tr("Этой заметки уже нет"))?;
-            let lines = cur.note.lines.clone();
-            for l in &mut add {
-                drop_icon(l, &icon_owners(&lines));
-            }
-            let lines = with_entry(lines, add).map_err(save_error)?;
-            state.notes.save(&id, &cur.note.lines, lines)
-        }
+    let id = note.as_deref().map(note_id).transpose()?;
+    if id.is_some_and(|id| state.notes.get(&id).is_none()) {
+        return Err(tr("Этой заметки уже нет").into());
     }
-    .map_err(save_error)?;
+    append(&state, id, "", add).map_err(save_error)?;
     changed(&app);
     Ok(None)
+}
+
+/// Дописать строки в конец заметки, а если её нет — в новую в папке `folder`.
+fn append(
+    state: &AppState,
+    id: Option<NoteId>,
+    folder: &str,
+    mut add: Vec<Line>,
+) -> anyhow::Result<()> {
+    let cur = id.and_then(|id| state.notes.get(&id));
+    let Some(cur) = cur.filter(|v| !v.note.deleted) else {
+        state.notes.create_in(folder, with_entry(vec![], add)?)?;
+        return Ok(());
+    };
+    let lines = cur.note.lines.clone();
+    for l in &mut add {
+        drop_icon(l, &icon_owners(&lines));
+    }
+    state
+        .notes
+        .save(&cur.id, &cur.note.lines, with_entry(lines, add)?)?;
+    Ok(())
+}
+
+/// Дописать в заметку файлы, которые скопировались уже после того, как её
+/// редактор закрыли.
+#[tauri::command(async)]
+pub fn note_add_lines(
+    app: AppHandle,
+    id: Option<String>,
+    lines: Vec<LineDto>,
+    folder: String,
+) -> CmdResult<()> {
+    let id = id.as_deref().map(note_id).transpose()?;
+    let add = lines.into_iter().map(line_from).collect::<CmdResult<_>>()?;
+    append(&app.state::<AppState>(), id, &folder, add).map_err(save_error)?;
+    changed(&app);
+    Ok(())
 }
 
 /// Последнее скопированное — для кнопки «Из буфера». `have` — программы,

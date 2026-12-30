@@ -84,6 +84,12 @@ export function card(f: NoteFile, s: FileState | undefined, mode: FilesMode, mov
   return { meta: `${meta} · ${t('ждёт отправки')}` }
 }
 
+/** Имена через запятую, длинный список обрезан. */
+export function nameList(names: string[]): string {
+  const head = names.slice(0, 5).join(', ')
+  return names.length > 5 ? t('{names} и ещё {n}', { names: head, n: names.length - 5 }) : head
+}
+
 export function askText(a: AttachAsk): string {
   const parts = []
   if (a.local_only) parts.push(t('Эта запись не уходит на другие устройства, а заметка видна всей группе.'))
@@ -97,7 +103,7 @@ export function askText(a: AttachAsk): string {
  * настоящий текст, и он важнее.
  */
 export function pastesFiles(text: string, names: string[]): boolean {
-  const lines = text.split(/\r?\n/).filter((l) => l.trim() !== '')
+  const lines = text.split(/\r\n?|\n/).filter((l) => l.trim() !== '')
   if (!lines.length) return names.length > 0
   if (lines.every((l) => l.startsWith('file://'))) return true
   return names.length > 0 && lines.every((l) => names.includes(l.replace(/[\\/]+$/, '').split(/[\\/]/).pop()!))

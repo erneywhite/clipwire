@@ -338,7 +338,8 @@ kept encrypted in the group storage with no expiry, and on the server they share
 (`CLIPWIRE_PIN_BYTES`, 2 GiB by default). Devices keep a file removed from a note for another week.
 
 Before the group key changes, Clipwire downloads the note files this device does not have and uploads
-them to the new group. If some cannot be downloaded, it lists them and asks whether to go on.
+them to the new group. It downloads them before you disconnect a device from the group too. If some
+cannot be downloaded, it lists them and asks whether to go on.
 
 If two devices change the same note while offline, the changes are merged line by line. When both
 changed the same line, both versions stay, the second one marked with its device.

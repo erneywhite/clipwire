@@ -81,7 +81,7 @@ pub fn set_files(
             .set_note_files(group, &note_id, rev, blobs, now_ms(), q)?;
         remove(shared, group, freed);
         match out {
-            NoteFilesOutcome::Saved => NoteFilesStatus::Saved,
+            NoteFilesOutcome::Saved { missing } => NoteFilesStatus::Saved { missing },
             NoteFilesOutcome::Stale => NoteFilesStatus::Stale,
             NoteFilesOutcome::NoSpace => {
                 NoteFilesStatus::Failed(NoteFail::NoSpace { max: q.pin_bytes })

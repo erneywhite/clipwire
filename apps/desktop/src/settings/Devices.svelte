@@ -4,6 +4,7 @@
   import { t } from '../lib/i18n'
   import { listen } from '@tauri-apps/api/event'
   import { api, type DevicesIncoming, type GroupDevice, type RekeyResult, type RekeySent, type Status, type StorageKind } from '../lib/api'
+  import { nameList } from '../notes/files'
   import { ago, plural } from '../lib/format'
   import { CHECKING, adminAction, adminConfirmText, adminKeyText, waitOnline, canClaimAdmin, canManage, lastAdmin, checking as checkingText, confirmText, deviceTitle, firstSeenLabel, freshWarning, isAdmin, isFresh, isNewDeviceError, pendingAdminTitle, pendingAdmins, recipients, rekeyAgoLabel, rekeyChoice, rekeyProgress, rekeyRowLabel, rekeyStaleHint, rolesText, sameName, seenLabel, staying, type Roles } from '../lib/devices'
 
@@ -450,7 +451,7 @@
       {/if}
       {#if lostFiles.length}
         <p class="hint warn" role="alert">
-          {t('Не скачались файлы из заметок: {names}. После смены ключа они останутся только на устройствах, где уже есть.', { names: lostFiles.join(', ') })}
+          {t('Не скачались файлы из заметок: {names}. После смены ключа они останутся только на устройствах, где уже есть.', { names: nameList(lostFiles) })}
         </p>
       {/if}
       <div class="buttons">

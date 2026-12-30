@@ -29,6 +29,7 @@
     copyText,
     createState,
     format,
+    lineAfterFile,
     lineBelow,
     pasteText,
     pickedFile,
@@ -77,6 +78,7 @@
   let host: HTMLDivElement
   let view: EditorView | undefined
   let sync: NoteSync | undefined
+  let into = ''
   let files: ReturnType<typeof FileLayer> | undefined = $state()
   let save = $state<SaveState>('new')
   let error = $state('')
@@ -98,6 +100,28 @@
   export async function flush(): Promise<boolean> {
     await sync?.flush()
     return !sync?.unsaved
+  }
+
+  /** Файлы, которые ещё копируются в заметку; null — таких нет. */
+  export function attaching(): Promise<void> | null {
+    return files?.attaching() ?? null
+  }
+
+  /** Вложить пришлось бы с вопросом, и он ждёт ответа. */
+  export function asks(): boolean {
+    return files?.asks() ?? false
+  }
+
+  // Дописывает правку при закрытии. Файл мог ещё копироваться, и тогда он
+  // уходит в конец заметки уже без редактора.
+  let closing: Promise<void> | undefined
+  async function insertLate(line: Line | Line[]) {
+    await closing
+    try {
+      await api.noteAddLines(sync?.id ?? null, [line].flat(), into)
+    } catch (e) {
+      onsay?.(String(e))
+    }
   }
 
   /** Правка не помещается в заметку. Убавлять можно и сверх предела. */
@@ -303,7 +327,7 @@
         if (!tr.getMeta('remote')) sync?.edited()
       },
       handleTextInput(_v, _from, _to, text) {
-        const tr = typeBox(v.state, text)
+        const tr = pickedFile(v.state) ? lineAfterFile(v.state, text) : typeBox(v.state, text)
         if (tr) v.dispatch(tr)
         return !!tr
       },
@@ -353,6 +377,12 @@
           return true
         }
         const node = pickedFile(v.state)
+        // Иероглифы и буквы с ударением браузер вписывает в страницу сам: место
+        // им нужно до начала ввода.
+        if (node && (e.key === 'Process' || e.key === 'Dead' || e.keyCode === 229)) {
+          v.dispatch(lineAfterFile(v.state))
+          return false
+        }
         if (node && !e.isComposing) {
           if (e.key === 'Enter') void files?.open(node.attrs.file)
           else if ((isMac ? e.metaKey : e.ctrlKey) && e.code === 'KeyC') files?.copy(node.attrs.file)
@@ -369,7 +399,7 @@
     view = v
     // Папка берётся на момент открытия: недописанная заметка сохраняется уже
     // после того, как выбрали другую.
-    const into = folder
+    into = folder
     const store = {
       get: api.noteGet,
       save: (id: string | null, seen: Line[], lines: Line[]) => api.noteSave(id, seen, lines, into),
@@ -395,7 +425,7 @@
     return () => {
       clearInterval(clock)
       if (picker) void unmount(picker)
-      void s.close()
+      closing = s.close()
       v.destroy()
     }
   })
@@ -426,6 +456,7 @@
 
   function insert(line: Line | Line[]) {
     asking = null
+    if (closing) return void insertLate(line)
     if (!view) return
     view.dispatch(addClip(view.state, line))
     view.focus()

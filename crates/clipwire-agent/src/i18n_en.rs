@@ -1009,6 +1009,11 @@ pub static EN: &[(&str, &str)] = &[
         "the file changed while it was being copied",
     ),
     ("файл не скопировался", "the file could not be copied"),
+    ("папка не скопировалась", "the folder could not be copied"),
+    (
+        "такая папка уже есть, выберите другое имя",
+        "a folder with this name already exists, choose another name",
+    ),
     ("файл не того размера", "the file has the wrong size"),
     (
         "На сервере не хватило места под файлы заметки: они остались только здесь",

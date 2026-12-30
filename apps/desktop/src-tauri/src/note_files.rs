@@ -47,7 +47,9 @@ impl From<&NoteFile> for FileDto {
     fn from(f: &NoteFile) -> Self {
         Self {
             blob: f.blob.hex(),
-            name: f.name.clone(),
+            // Имя пишет любое устройство группы. На диск файл ложится под этим
+            // же: невидимые символы прятали бы настоящее расширение.
+            name: clipwire_agent::blobs::sanitize_name(&f.name),
             size: f.size,
             is_dir: f.is_dir,
             width: f.width,
@@ -130,6 +132,16 @@ fn is_pasted(files: &[FileRef], names: &[String]) -> bool {
     !names.is_empty() && names.iter().all(|n| files.iter().any(|f| f.name == *n))
 }
 
+/// Те ли файлы в буфере, что в записи истории. Своя запись сверяется по путям:
+/// одноимённый файл из другой папки — уже другой. Файлы чужой записи лежат
+/// здесь в кэше, у них общее только имя.
+fn is_same(entry: &[FileRef], own: bool, now: &[FileRef]) -> bool {
+    entry.len() == now.len()
+        && entry.iter().zip(now).all(|(a, b)| {
+            a.path == b.path || (!own && clipwire_agent::blobs::sanitize_name(&a.name) == b.name)
+        })
+}
+
 enum Found {
     Files(Vec<FileRef>, Option<Entry>),
     Image(Vec<u8>),
@@ -160,20 +172,20 @@ fn find(state: &AppState, source: Source) -> CmdResult<(Found, bool)> {
                 h.ids_where(1, |_| true).first().and_then(|id| h.get(*id))
             };
             let last = last.and_then(of);
-            if let Some((Found::Files(f, _), _)) = &last
-                && is_pasted(f, &names)
-            {
-                return last.ok_or_else(none);
-            }
-            // В истории их нет (пауза, исключение, страница не видит имён),
-            // но человек вставляет их сам.
+            // В истории их может не быть (пауза, исключение), но человек
+            // вставляет их сам.
             if let Some(f) = clipwire_agent::clipboard::read_files() {
-                let same = matches!(&last, Some((Found::Files(l, _), _))
-                    if l.iter().map(|x| &x.path).eq(f.iter().map(|x| &x.path)));
+                let same = matches!(&last, Some((Found::Files(l, Some(e)), _))
+                    if is_same(l, e.local, &f));
                 return match last {
                     Some(l) if same => Ok(l),
                     _ => Ok((Found::Files(f, None), false)),
                 };
+            }
+            if let Some((Found::Files(f, _), _)) = &last
+                && is_pasted(f, &names)
+            {
+                return last.ok_or_else(none);
             }
             // Снимок экрана и картинка из программы.
             if let Some(Content::Image { png, .. }) = clipwire_agent::clipboard::read_image() {
@@ -382,7 +394,7 @@ pub async fn note_file_get(app: AppHandle, blob: String) -> CmdResult<()> {
 #[tauri::command(async)]
 pub fn note_file_retry(app: AppHandle, blob: String) -> CmdResult<()> {
     let notes = &app.state::<AppState>().notes;
-    notes.files.retry(file(notes, &blob)?.blob);
+    notes.retry_file(file(notes, &blob)?.blob);
     crate::notes::changed(&app);
     Ok(())
 }
@@ -422,16 +434,37 @@ fn runs(name: &str) -> bool {
     let ext = ext.map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
     #[rustfmt::skip]
     const RUNS: &[&str] = &[
-        "exe", "com", "bat", "cmd", "scr", "pif", "cpl", "msi", "msix", "msixbundle", "appx",
+        "exe", "com", "bat", "pyc", "pyo", "pyzw", "ahk", "au3", "rdp", "appref-ms", "wsb", "psc1",
+        "diagcab", "theme", "themepack", "deskthemepack", "msu", "cmd", "scr", "pif", "cpl", "msi", "msix", "msixbundle", "appx",
         "appxbundle", "appinstaller", "msp", "mst", "msc", "ps1", "psm1", "vbs", "vbe", "js",
         "jse", "wsf", "wsh", "wsc", "sct", "hta", "chm", "reg", "inf", "lnk", "url", "website",
         "scf", "library-ms", "search-ms", "settingcontent-ms", "application", "gadget", "jar",
         "jnlp", "py", "pyw", "pyz", "rb", "pl", "xll", "iso", "img", "vhd", "vhdx",
         "app", "command", "tool", "action", "workflow", "scpt", "scptd", "applescript", "terminal",
-        "fileloc", "inetloc", "webloc", "pkg", "mpkg", "dmg",
+        "fileloc", "inetloc", "webloc", "pkg", "mpkg", "dmg", "prefpane", "saver",
+        "qlgenerator", "mobileconfig", "shortcut", "sparseimage", "sparsebundle", "afploc",
+        "vncloc", "webarchive",
         "sh", "bash", "zsh", "csh", "ksh", "fish", "run", "bin", "desktop", "appimage", "deb", "rpm",
+        "flatpakref", "flatpakrepo", "snap",
     ];
     RUNS.contains(&ext.as_str())
+}
+
+/// То же по файлу на диске. Смотреть только на имя из заметки нельзя: на диск
+/// он ложится под очищенным, а вложенный здесь открывается с места, и карточку
+/// могло переименовать другое устройство.
+fn is_program(name: &str, path: &Path) -> bool {
+    let real = path.file_name().unwrap_or_default().to_string_lossy();
+    if runs(name) || runs(&real) {
+        return true;
+    }
+    #[cfg(windows)]
+    if let Some(ext) = path.extension() {
+        let ext = windows::core::HSTRING::from(format!(".{}", ext.to_string_lossy()));
+        // SAFETY: строка с нулём на конце живёт до конца вызова.
+        return unsafe { windows::Win32::UI::Shell::AssocIsDangerous(&ext) }.as_bool();
+    }
+    false
 }
 
 /// Открыть файл в программе по умолчанию, папку — в файловом менеджере.
@@ -439,7 +472,7 @@ fn runs(name: &str) -> bool {
 pub async fn note_file_open(app: AppHandle, blob: String) -> CmdResult<()> {
     let (f, p) = local(&app, &blob).await?;
     // Каталог «Отчёт.app» на macOS — тоже программа.
-    let show = runs(&f.name) || (f.is_dir && cfg!(target_os = "macos"));
+    let show = is_program(&f.name, &p) || (f.is_dir && cfg!(target_os = "macos"));
     let res = if show {
         app.opener().reveal_item_in_dir(&p)
     } else {
@@ -469,14 +502,16 @@ pub async fn note_file_save(
     blob: String,
 ) -> CmdResult<bool> {
     let name = file(&app.state::<AppState>().notes, &blob)?.name;
+    let name = clipwire_agent::blobs::sanitize_name(&name);
     let picked = dialog(&window, move |d| d.set_file_name(name).blocking_save_file()).await?;
     let Some(to) = picked.and_then(|p: FilePath| p.into_path().ok()) else {
         return Ok(false);
     };
     let (f, from) = local(&app, &blob).await?;
+    let foreign = !app.state::<AppState>().notes.files.is_own(f.blob);
     let res = blocking(move || {
         if f.is_dir {
-            clipwire_agent::note_files::copy_dir(&from, &to).map(|_| ())
+            clipwire_agent::note_files::save_dir(&from, &to, foreign)
         } else {
             clipwire_agent::note_files::copy_file(&from, &to)
         }
@@ -486,16 +521,14 @@ pub async fn note_file_save(
     Ok(true)
 }
 
-/// Скачать всё, чего здесь нет: после смены ключа группы сервер удалит файлы
-/// прежней. Возвращает имена того, что скачать не вышло.
+/// Скачать всё, чего здесь нет: после смены ключа сервер удалит файлы прежней
+/// группы, а после выхода до них не добраться. Возвращает имена того, что скачать не вышло.
 #[tauri::command]
 pub async fn note_files_fetch(app: AppHandle) -> Vec<String> {
     let state = app.state::<AppState>();
     let notes = state.notes.clone();
-    match blobs(&state) {
-        Some(b) => clipwire_agent::note_files::fetch_all(&notes, &b).await,
-        None => Vec::new(),
-    }
+    let blobs = blobs(&state);
+    clipwire_agent::note_files::fetch_all(&notes, blobs.as_ref()).await
 }
 
 #[cfg(test)]
@@ -510,6 +543,34 @@ mod tests {
         for n in ["смета.pdf", "exe", "фото.jpg", "a.docx", ".bashrc"] {
             assert!(!runs(n), "{n}");
         }
+    }
+
+    /// Имя в заметке и файл на диске расходятся: решает и то и другое.
+    #[test]
+    fn hidden_extension_does_not_run() {
+        for name in ["смета.p\u{200B}y", "отчёт.ex:e", "a.cm|d"] {
+            let disk = clipwire_agent::blobs::sanitize_name(name);
+            assert!(!runs(name) && is_program(name, Path::new(&disk)), "{name}");
+        }
+        assert!(is_program("deploy.txt", Path::new("C:/x/deploy.bat")));
+        assert!(!is_program("смета.pdf", Path::new("C:/x/смета.pdf")));
+    }
+
+    #[test]
+    fn clipboard_files_are_told_from_history() {
+        let f = |name: &str, dir: &str| FileRef {
+            name: name.into(),
+            path: format!("{dir}/{name}"),
+            ..clipwire_agent::clipboard::local_file_ref(Path::new("x"))
+        };
+        assert!(is_same(&[f("a.pdf", "old")], true, &[f("a.pdf", "old")]));
+        assert!(!is_same(&[f("a.pdf", "old")], true, &[f("a.pdf", "new")]));
+        assert!(is_same(&[f("a.pdf", "far")], false, &[f("a.pdf", "cache")]));
+        assert!(!is_same(
+            &[f("a.pdf", "far")],
+            false,
+            &[f("b.pdf", "cache")]
+        ));
     }
 
     #[test]

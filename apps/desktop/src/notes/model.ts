@@ -275,6 +275,12 @@ export function pickedFile(state: EditorState): Node | null {
   return s instanceof NodeSelection && s.node.type === file ? s.node : null
 }
 
+/** Строка под выбранным файлом: набранное встаёт туда, а не вместо файла. */
+export function lineAfterFile(state: EditorState, text = ''): Transaction {
+  const tr = openLine(state.tr, state.selection.to)
+  return text ? tr.insertText(text) : tr
+}
+
 /** Под последним блоком нет строки, куда встать курсору: завести её. */
 export const lineBelow: Command = (state, dispatch) => {
   if (!isBlock(state.doc.lastChild!)) return false
@@ -622,7 +628,9 @@ export function createState(lines: Line[], labels: Labels): EditorState {
   const doc = toDoc(lines)
   return EditorState.create({
     doc,
-    selection: TextSelection.atEnd(doc),
+    // Не atEnd: у заметки, которая кончается файлом, он выбрал бы файл, и
+    // первое же Backspace его удалило бы.
+    selection: Selection.findFrom(doc.resolve(doc.content.size), -1, true) ?? Selection.atEnd(doc),
     plugins: [
       history(),
       keymap({

@@ -448,7 +448,11 @@ pub enum ClientMsg {
 /// Чем кончился `NoteFiles`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NoteFilesStatus {
-    Saved,
+    /// `missing` — каких из этих файлов на сервере нет или они не дописаны:
+    /// устройство, которое считало файл залитым, зальёт его заново.
+    Saved {
+        missing: Vec<BlobId>,
+    },
     /// Такой правки уже (или ещё) нет: список пришлёт тот, кто видел новую.
     Stale,
     Failed(NoteFail),

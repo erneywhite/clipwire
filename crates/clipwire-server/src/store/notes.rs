@@ -89,7 +89,10 @@ pub struct NoteQuota {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum NoteFilesOutcome {
-    Saved,
+    /// Второе — файлы списка, которых на сервере нет целиком.
+    Saved {
+        missing: Vec<BlobId>,
+    },
     /// У заметки другой `rev`, она удалена или её нет.
     Stale,
     /// Сверх `pin_bytes`.
@@ -254,8 +257,14 @@ impl Store {
                 return done(NoteFilesOutcome::NoSpace);
             }
             let freed = replace_files(&tx, group, note, blobs, now_ms, quota)?;
+            let mut missing = Vec::new();
+            for b in blobs {
+                if !is_whole(&tx, group, b)? {
+                    missing.push(*b);
+                }
+            }
             tx.commit()?;
-            Ok((NoteFilesOutcome::Saved, freed))
+            Ok((NoteFilesOutcome::Saved { missing }, freed))
         })
     }
 
@@ -312,10 +321,21 @@ impl Store {
     }
 }
 
+/// Лежит ли файл на сервере целиком.
+fn is_whole(tx: &Connection, group: &GroupId, blob: &BlobId) -> Result<bool> {
+    let row = tx.query_row(
+        "SELECT size, have FROM blobs WHERE group_id = ?1 AND blob_id = ?2",
+        params![&group.0[..], &blob.0[..]],
+        |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)),
+    );
+    let row = row.optional()?;
+    Ok(row.is_some_and(|(size, have)| have >= clipwire_core::blob::chunk_count(size)))
+}
+
 /// Заменить список файлов заметки. Файл, который больше никто не держит,
-/// становится обычным со сроком от этого момента, а если на него нет места в
-/// квоте файлов группы (иначе «вложил, залил, убрал» её обходило бы), строка
-/// удаляется. Возвращает удалённые.
+/// становится обычным со сроком от этого момента. Заведённый под заметку при
+/// этом должен влезть в квоту файлов группы (иначе «вложил, залил, убрал» её
+/// обходило бы), а не влез — строка удаляется. Возвращает удалённые.
 fn replace_files(
     tx: &Connection,
     group: &GroupId,
@@ -338,14 +358,23 @@ fn replace_files(
     }
     let mut freed = Vec::new();
     for b in old {
-        let loose = tx.execute(
-            "UPDATE blobs SET pin_only = 0, created_ms = ?3
-             WHERE group_id = ?1 AND blob_id = ?2 AND pin_only = 1
+        let own = tx.query_row(
+            "SELECT pin_only FROM blobs
+             WHERE group_id = ?1 AND blob_id = ?2
                AND NOT EXISTS (SELECT 1 FROM pin_blobs AS pb
                                WHERE pb.group_id = ?1 AND pb.blob_id = ?2)",
+            params![g, &b.0[..]],
+            |r| r.get::<_, bool>(0),
+        );
+        let Some(own) = own.optional()? else {
+            continue;
+        };
+        tx.execute(
+            "UPDATE blobs SET pin_only = 0, created_ms = ?3 WHERE group_id = ?1 AND blob_id = ?2",
             params![g, &b.0[..], now_ms],
         )?;
-        if loose == 0 {
+        // Обычный файл в квоту уже входил и может быть нужен истории.
+        if !own {
             continue;
         }
         let used: i64 = tx.query_row(
@@ -551,7 +580,12 @@ mod tests {
         );
         assert_eq!(
             files(&s, 1, &[blob(1), blob(2)], 1000, Q),
-            (NoteFilesOutcome::Saved, vec![])
+            (
+                NoteFilesOutcome::Saved {
+                    missing: vec![blob(1), blob(2)]
+                },
+                vec![]
+            )
         );
         // Квота обычных файлов нулевая: файлы заметки считаются с закрепами.
         assert_eq!(begin(&s, blob(1), 1000), crate::store::BlobBegin::Created);
@@ -560,12 +594,20 @@ mod tests {
             begin(&s, blob(3), 1000),
             crate::store::BlobBegin::QuotaExceeded
         );
+        s.blob_set_have(&g, &blob(1), 1).unwrap();
         put(&s, 7, 1, 1, Some(b"old client"), Q);
         assert_eq!(s.purge_expired_blobs(9000).unwrap(), []);
 
         // Второй файл убрали: он дожил до своего нового срока и истёк.
-        assert_eq!(files(&s, 2, &[blob(1)], 5000, Q).1, []);
-        assert_eq!(s.purge_expired_blobs(4000).unwrap(), []);
+        let only_first = files(&s, 2, &[blob(1)], 4000, Q);
+        assert_eq!(
+            only_first,
+            (NoteFilesOutcome::Saved { missing: vec![] }, vec![])
+        );
+        // Вернули и убрали ещё раз: срок снова полный.
+        files(&s, 2, &[blob(1), blob(2)], 4500, Q);
+        files(&s, 2, &[blob(1)], 5000, Q);
+        assert_eq!(s.purge_expired_blobs(4800).unwrap(), []);
         assert_eq!(s.purge_expired_blobs(5001).unwrap(), [(g, blob(2))]);
         // Места под обычные файлы нет: строка уходит вместе с заметкой.
         let full = NoteQuota { blob_quota: 0, ..Q };

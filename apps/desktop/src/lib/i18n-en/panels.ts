@@ -129,6 +129,12 @@ const en: Record<string, string> = {
   'Сменить ключ группы?': 'Rotate the group key?',
   'Меняю ключ…': 'Rotating the key…',
   'Всё равно сменить': 'Rotate anyway',
+  'Всё равно выйти': 'Leave anyway',
+  '{names} и ещё {n}': '{names} and {n} more',
+  'Скачиваю файлы заметок…': 'Downloading note files…',
+  'Не скачались файлы из заметок: {names}. После выхода на этом устройстве их не будет.':
+    'Some files from your notes could not be downloaded: {names}. They will not be on this device after you leave.',
+  'Файл копируется, окно закроется следом': 'Copying a file, the window will close after that',
   'Не скачались файлы из заметок: {names}. После смены ключа они останутся только на устройствах, где уже есть.':
     'Some files from your notes could not be downloaded: {names}. After the key changes they will stay only on devices that already have them.',
   'Удалить устройство': 'Remove device',

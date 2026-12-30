@@ -918,6 +918,7 @@ pub fn run() {
             notes::note_folder_create,
             notes::note_folder_rename,
             notes::note_add_entry,
+            notes::note_add_lines,
             notes::note_clip,
             notes::note_copy,
             note_files::note_attach,

@@ -7,7 +7,7 @@ import { AllSelection, NodeSelection, TextSelection, type Command, type EditorSt
 import { KIND, newLine, NOTE_ROOM, noteSize, sameLines, type Line } from './lines.ts'
 import { card, pastesFiles, thumbWidth, type NoteFile } from './files.ts'
 import { inline, parse, plain, serialize } from './md.ts'
-import { addClip, copyText, createState, format, type Mark, pasteText, replaceDoc, setDue, suggestion, toLines, toggleTask, typeBox } from './model.ts'
+import { addClip, copyText, createState, format, lineAfterFile, type Mark, pasteText, pickedFile, replaceDoc, setDue, suggestion, toLines, toggleTask, typeBox } from './model.ts'
 import { NoteSync, type Note, type NoteView } from './sync.ts'
 
 const ln = (id: string, text: string, kind: number = KIND.text, done = false): Line => ({
@@ -415,3 +415,18 @@ const fl = (id: string, name: string): Line => ({ ...ln(id, name, KIND.file), ex
 }
 
 console.log('заметки: всё прошло')
+
+// ── Файл в конце заметки: набор и открытие его не трогают ──
+{
+  const file: NoteFile = { blob: 'aa', name: 'отчёт.pdf', size: 5, is_dir: false, width: 0, height: 0 }
+  const lines = [ln('1', 'текст'), { ...ln('2', file.name, KIND.file), file }]
+  const s = createState(lines, {} as never)
+  assert.equal(pickedFile(s), null, 'при открытии файл не выбран')
+  assert.equal(s.selection.$from.parent.textContent, 'текст')
+  const only = createState([lines[1]], {} as never)
+  assert.ok(pickedFile(only))
+  const typed = only.apply(lineAfterFile(only, 'ы'))
+  assert.deepEqual(toLines(typed.doc).map((l) => [l.text, !!l.file]), [['отчёт.pdf', true], ['ы', false]])
+  assert.equal(typed.selection.$from.parentOffset, 1)
+  assert.ok(pastesFiles('a.txt\rb.txt', ['a.txt', 'b.txt']), 'Finder разделяет имена через \\r')
+}

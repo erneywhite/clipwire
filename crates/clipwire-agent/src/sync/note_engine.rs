@@ -45,7 +45,7 @@ pub(super) struct NoteSession {
     rejects: HashMap<NoteId, u32>,
     /// Сервер хранит файлы заметок (`clipwire/15`).
     files: bool,
-    /// Отправленные списки файлов (`NoteFiles`), ответа ещё нет или отказ.
+    /// Отправленные списки файлов (`NoteFiles`), ответа ещё нет или правка устарела.
     lists: HashMap<NoteId, (u64, Vec<BlobId>)>,
     /// Сообщения сервера, ещё не разобранные: разбор пишет на диск.
     inbox: VecDeque<ServerMsg>,
@@ -130,6 +130,7 @@ impl Engine {
         if let Some(n) = &self.notes {
             let group = self.state.invite.group_key.group_id();
             n.files.session(group.0, files);
+            n.refresh_folders(crate::history::now_ms());
         }
         if supported && self.notes.is_some() {
             self.note_pull();
@@ -178,6 +179,9 @@ impl Engine {
     /// Счёт правок начат заново: сессия тоже. Ответы на уже отправленное
     /// придут к заметкам, которых в `busy` нет, и пропустятся.
     fn note_restart(&mut self) {
+        if let Some(n) = &self.notes {
+            n.files.set_settled(false);
+        }
         let inbox = std::mem::take(&mut self.ns.inbox);
         self.ns = NoteSession {
             inbox,
@@ -211,6 +215,7 @@ impl Engine {
                             self.note_pull();
                         } else {
                             self.ns.ready = true;
+                            self.on_notes(|n| n.files.set_settled(true)).await;
                             self.ns.due = Some(Instant::now());
                         }
                     }
@@ -290,22 +295,29 @@ impl Engine {
                 if self.ns.lists.get(&note_id).is_none_or(|l| l.0 != rev) {
                     return;
                 }
+                let blobs = (self.ns.lists.remove(&note_id)).map_or(Vec::new(), |l| l.1);
                 match status {
-                    NoteFilesStatus::Saved => {
-                        if let Some((_, blobs)) = self.ns.lists.remove(&note_id) {
-                            self.on_notes(move |n| n.files.set_listed(note_id, blobs))
-                                .await;
-                        }
+                    NoteFilesStatus::Saved { missing } => {
+                        self.on_notes(move |n| n.files.set_listed(note_id, blobs, &missing))
+                            .await;
+                        // Пока ждали ответа, заметку могли поменять ещё раз.
+                        self.note_answered();
                     }
                     // Новая правка уже в пути, список уйдёт к ней.
-                    NoteFilesStatus::Stale => {}
+                    NoteFilesStatus::Stale => {
+                        self.ns.lists.insert(note_id, (rev, blobs));
+                    }
                     NoteFilesStatus::Failed(why) => {
                         tracing::warn!(note = ?note_id, "сервер не принял файлы заметки: {why}");
                         let text = match &why {
                             NoteFail::NoSpace { .. } => tr("На сервере не хватило места под файлы заметки: они остались только здесь").to_string(),
                             why => fail_text(why),
                         };
+                        let why = text.clone();
+                        self.on_notes(move |n| n.files.set_refused(note_id, blobs, why))
+                            .await;
                         self.emit(Event::NoteFailed(text));
+                        self.notes_changed(true);
                     }
                 }
             }
@@ -364,6 +376,7 @@ impl Engine {
         }
         for (note_id, rev, blobs) in notes.unlisted() {
             let l = (rev, blobs);
+            notes.files.listing(note_id, &l.1);
             if self.ns.busy.contains_key(&note_id) || self.ns.lists.get(&note_id) == Some(&l) {
                 continue;
             }

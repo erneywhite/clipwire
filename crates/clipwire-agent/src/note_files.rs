@@ -14,9 +14,10 @@
 //! `blob`. Так же файлы переезжают в новую группу при смене ключа и в новое
 //! хранилище. Повторная заливка целого файла ничего не передаёт.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
@@ -59,8 +60,9 @@ struct Source {
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct State {
     group: [u8; 32],
-    /// Списки файлов заметок, которые сервер подтвердил.
-    listed: BTreeMap<NoteId, Vec<BlobId>>,
+    /// Заметки, для которых сервер, возможно, держит файлы: пустой список
+    /// нужно отправить только им.
+    held: BTreeSet<NoteId>,
     /// Где файл лежит в хранилище группы: сервер ([`SERVER_PLACE`]) или
     /// внешнее хранилище (`Blobs::note_place`).
     sent: BTreeMap<BlobId, String>,
@@ -89,6 +91,17 @@ pub struct NoteFiles {
     fresh: Mutex<HashMap<BlobId, NoteFile>>,
     /// Умеет ли сервер хранить файлы заметок; `None` — связи ещё не было.
     supported: Mutex<Option<bool>>,
+    /// Списки файлов заметок, которые сервер подтвердил в этой сессии. На диск
+    /// не пишутся: в начале каждой сессии списки сверяются заново, и сервер
+    /// отвечает, каких файлов у него нет. Иначе файл, который выпал и вернулся,
+    /// пока устройство было без связи, считался бы залитым и после чистки.
+    listed: Mutex<HashMap<NoteId, Vec<BlobId>>>,
+    /// Списки, которые сервер не принял, и почему. Повтор — [`Notes::retry_file`],
+    /// новый список или новая сессия.
+    refused: Mutex<HashMap<NoteId, (Vec<BlobId>, String)>>,
+    /// Заметки в этой сессии сверены с сервером: до того файл, который вернули
+    /// другие, выглядит здесь выпавшим.
+    settled: AtomicBool,
     /// Растёт, когда [`run`] стоит проверить дела заново.
     changed: watch::Sender<u64>,
 }
@@ -108,6 +121,10 @@ fn file_ref(f: &NoteFile) -> FileRef {
     }
 }
 
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 impl NoteFiles {
     pub(crate) fn open(notes_dir: &Path) -> Self {
         let state_file = notes_dir.join(STATE_FILE);
@@ -122,6 +139,9 @@ impl NoteFiles {
             failed: Mutex::new(HashMap::new()),
             fresh: Mutex::new(HashMap::new()),
             supported: Mutex::new(None),
+            listed: Mutex::new(HashMap::new()),
+            refused: Mutex::new(HashMap::new()),
+            settled: AtomicBool::new(false),
             changed: watch::Sender::new(0),
         }
     }
@@ -145,15 +165,15 @@ impl NoteFiles {
 
     /// Начало сессии с группой `group`.
     pub(crate) fn session(&self, group: [u8; 32], supported: bool) {
-        *self.supported.lock().unwrap_or_else(|e| e.into_inner()) = Some(supported);
-        self.failed
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
+        *lock(&self.supported) = Some(supported);
+        self.set_settled(false);
+        lock(&self.failed).clear();
+        lock(&self.refused).clear();
+        lock(&self.listed).clear();
         if self.read(|s| s.group != group) {
             self.edit(|s| {
                 s.group = group;
-                s.listed.clear();
+                s.held.clear();
                 s.sent.clear();
             });
         }
@@ -161,10 +181,17 @@ impl NoteFiles {
 
     /// База сервера новая или откатилась: файлов там может не быть.
     pub(crate) fn server_restarted(&self) {
+        lock(&self.listed).clear();
         self.edit(|s| {
-            s.listed.clear();
+            s.held.clear();
             s.sent.retain(|_, p| p != SERVER_PLACE);
         });
+    }
+
+    /// Пришли ли все заметки группы.
+    pub(crate) fn set_settled(&self, yes: bool) {
+        self.settled.store(yes, Ordering::SeqCst);
+        self.wake();
     }
 
     /// Поддерживает ли сервер файлы заметок. `None` — неизвестно.
@@ -172,18 +199,70 @@ impl NoteFiles {
         *self.supported.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Подтвердил ли сервер этот список. Отказанный второй раз не шлётся.
     pub(crate) fn is_listed(&self, id: &NoteId, blobs: &[BlobId]) -> bool {
-        self.read(|s| s.listed.get(id).map_or(&[][..], |v| v) == blobs)
+        match lock(&self.listed).get(id) {
+            Some(l) => l == blobs,
+            None => blobs.is_empty() && !self.read(|s| s.held.contains(id)),
+        }
     }
 
-    pub(crate) fn set_listed(&self, id: NoteId, blobs: Vec<BlobId>) {
-        self.edit(|s| {
-            if blobs.is_empty() {
-                s.listed.remove(&id);
-            } else {
-                s.listed.insert(id, blobs);
-            }
-        });
+    pub(crate) fn is_refused(&self, id: &NoteId, blobs: &[BlobId]) -> bool {
+        lock(&self.refused).get(id).is_some_and(|(l, _)| l == blobs)
+    }
+
+    /// Список уходит на сервер: ответ может и не дойти.
+    pub(crate) fn listing(&self, id: NoteId, blobs: &[BlobId]) {
+        if !blobs.is_empty() && !self.read(|s| s.held.contains(&id)) {
+            self.edit(|s| s.held.insert(id));
+        }
+    }
+
+    /// Сервер принял список, а файлов `missing` у него нет.
+    pub(crate) fn set_listed(&self, id: NoteId, blobs: Vec<BlobId>, missing: &[BlobId]) {
+        let lost = |s: &State, b: &BlobId| s.sent.get(b).is_some_and(|p| p == SERVER_PLACE);
+        let empty = blobs.is_empty();
+        if self.read(|s| (empty && s.held.contains(&id)) || missing.iter().any(|b| lost(s, b))) {
+            self.edit(|s| {
+                if empty {
+                    s.held.remove(&id);
+                }
+                for b in missing {
+                    if lost(s, b) {
+                        s.sent.remove(b);
+                    }
+                }
+            });
+        }
+        lock(&self.refused).remove(&id);
+        lock(&self.listed).insert(id, blobs);
+        self.wake();
+    }
+
+    pub(crate) fn set_refused(&self, id: NoteId, blobs: Vec<BlobId>, why: String) {
+        lock(&self.refused).insert(id, (blobs, why));
+    }
+
+    /// Версия заметки на сервере поменялась: список к ней мог прислать и
+    /// другой. `returned` — файлы, которых в прошлой версии не было: из
+    /// внешнего хранилища их могли уже убрать.
+    pub(crate) fn base_changed(&self, id: &NoteId, deleted: bool, returned: &[NoteFile]) {
+        lock(&self.listed).remove(id);
+        // Со снятой заметки сервер снимает и список.
+        if deleted && self.read(|s| s.held.contains(id)) {
+            self.edit(|s| s.held.remove(id));
+        }
+        // Без своей копии перезалить нечего, а место ещё пригодится при чистке.
+        let again: Vec<BlobId> = (returned.iter())
+            .filter(|f| {
+                self.read(|s| s.sent.get(&f.blob).is_some_and(|p| p != SERVER_PLACE))
+                    && self.local(f).is_some()
+            })
+            .map(|f| f.blob)
+            .collect();
+        if !again.is_empty() {
+            self.edit(|s| s.sent.retain(|b, _| !again.contains(b)));
+        }
         self.wake();
     }
 
@@ -232,6 +311,11 @@ impl NoteFiles {
         fits.then_some(p)
     }
 
+    /// Вложен ли файл на этом устройстве.
+    pub fn is_own(&self, blob: BlobId) -> bool {
+        self.read(|s| s.sources.contains_key(&blob))
+    }
+
     /// Где файл на этом устройстве.
     pub fn local(&self, f: &NoteFile) -> Option<PathBuf> {
         self.copy(f).or_else(|| self.source(f))
@@ -241,21 +325,17 @@ impl NoteFiles {
         FileStatus {
             path: self.local(f),
             sent: self.read(|s| s.sent.contains_key(&f.blob)),
-            error: self
-                .failed
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(&f.blob)
-                .cloned(),
+            error: lock(&self.failed).get(&f.blob).cloned().or_else(|| {
+                (lock(&self.refused).values())
+                    .find(|(l, _)| l.contains(&f.blob))
+                    .map(|(_, why)| why.clone())
+            }),
         }
     }
 
-    /// Попробовать залить ещё раз.
-    pub fn retry(&self, blob: BlobId) {
-        self.failed
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&blob);
+    pub(crate) fn retry(&self, blob: BlobId) {
+        lock(&self.failed).remove(&blob);
+        lock(&self.refused).retain(|_, (l, _)| !l.contains(&blob));
         self.wake();
     }
 
@@ -428,13 +508,57 @@ pub fn copy_dir(from: &Path, dest: &Path) -> Result<(u64, u64)> {
 
 /// Копия через временный файл: недописанная не выглядит готовой. Блокирующая.
 pub fn copy_file(from: &Path, dest: &Path) -> Result<()> {
-    let tmp = crate::folder::with_suffix(dest, ".tmp");
+    // Имя случайное: рядом с выбранным в «Сохранить как…» лежит чужое.
+    let tmp = crate::folder::with_suffix(dest, &format!(".{}.tmp", uuid::Uuid::now_v7()));
     std::fs::create_dir_all(dest.parent().context("нет папки")?)?;
     let res = std::fs::copy(from, &tmp).and_then(|_| std::fs::rename(&tmp, dest));
     if res.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     res.with_context(|| tr("файл не скопировался").to_string())
+}
+
+/// Сохранить копию папки в `dest` как есть, без правил «не отправлять».
+/// `foreign` — папку вложили не здесь: содержимое помечается пришедшим из
+/// интернета. Блокирующая.
+pub fn save_dir(from: &Path, dest: &Path, foreign: bool) -> Result<()> {
+    // Системное окно на замену папки соглашается не везде, а стирать чужую
+    // вместе с содержимым нельзя.
+    ensure!(
+        !dest.is_dir(),
+        tr("такая папка уже есть, выберите другое имя")
+    );
+    let tmp = crate::folder::with_suffix(dest, &format!(".{}.tmp", uuid::Uuid::now_v7()));
+    let res = copy_tree(from, &tmp, foreign).and_then(|()| {
+        if dest.is_file() {
+            std::fs::remove_file(dest)?;
+        }
+        std::fs::rename(&tmp, dest)
+    });
+    if res.is_err() {
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    res.with_context(|| tr("папка не скопировалась").to_string())
+}
+
+fn copy_tree(from: &Path, to: &Path, foreign: bool) -> std::io::Result<()> {
+    std::fs::create_dir(to)?;
+    for e in std::fs::read_dir(from)? {
+        let (e, ty) = e.and_then(|e| e.file_type().map(|t| (e, t)))?;
+        let dest = to.join(e.file_name());
+        if ty.is_dir() {
+            copy_tree(&e.path(), &dest, foreign)?;
+        } else if ty.is_file() {
+            std::fs::copy(e.path(), &dest)?;
+            if foreign {
+                crate::blobs::mark_from_internet(&dest);
+            }
+        }
+    }
+    if foreign && cfg!(target_os = "macos") {
+        crate::blobs::mark_from_internet(to);
+    }
+    Ok(())
 }
 
 /// Файл, который есть хотя бы в одной заметке.
@@ -493,7 +617,12 @@ fn tasks(notes: &Notes, lane: Lane, place: &str) -> Vec<Task> {
                 };
                 (!sent).then_some(Task::Up { file, bytes, own })
             }
-            (Lane::Down, None) if file.width > 0 && !file.is_dir && file.size <= AUTO_IMAGE => {
+            (Lane::Down, None)
+                if file.width > 0
+                    && !file.is_dir
+                    && file.blob_size == file.size
+                    && file.size <= AUTO_IMAGE =>
+            {
                 Some(Task::Down(file))
             }
             _ => None,
@@ -527,7 +656,7 @@ async fn work(
     let mut hold: HashMap<BlobId, (Instant, u32)> = HashMap::new();
     loop {
         rx.borrow_and_update();
-        if lane == Lane::Up {
+        if lane == Lane::Up && notes.files.settled.load(Ordering::SeqCst) {
             let gone = blocking(notes, |n| {
                 n.files.sweep(&n.used_files(), crate::history::now_ms())
             });
@@ -657,6 +786,11 @@ pub async fn fetch(notes: &Arc<Notes>, blobs: &Arc<Blobs>, f: &NoteFile) -> Resu
     if let Some(p) = notes.files.local(f) {
         return Ok(p);
     }
+    // Размеры пишет любое устройство группы, а качается `blob_size`.
+    ensure!(
+        f.is_dir || f.blob_size == f.size,
+        tr("файл не того размера")
+    );
     let (path, place) = blobs
         .download_note_file(&file_ref(f), &notes.files.dir)
         .await?;
@@ -665,14 +799,40 @@ pub async fn fetch(notes: &Arc<Notes>, blobs: &Arc<Blobs>, f: &NoteFile) -> Resu
     Ok(path)
 }
 
-/// Скачать перед сменой ключа всё, чего здесь нет: файлы прежней группы
-/// сервер удалит. Возвращает имена того, что не скачалось.
-pub async fn fetch_all(notes: &Arc<Notes>, blobs: &Arc<Blobs>) -> Vec<String> {
+/// Скачать перед сменой ключа или выходом из группы всё, чего здесь нет: потом
+/// файлы группы будут недоступны. `blobs: None` — синхронизация не работает.
+/// Возвращает имена того, что не скачалось.
+pub async fn fetch_all(notes: &Arc<Notes>, blobs: Option<&Arc<Blobs>>) -> Vec<String> {
+    let far = blocking(notes, |n| {
+        let mut l: Vec<NoteFile> = n.used_files().into_values().map(|u| u.file).collect();
+        l.retain(|f| n.files.local(f).is_none());
+        l
+    });
+    let far = far.await.unwrap_or_default();
+    // Без связи каждый файл ждал бы её отдельно. Обрыв замечается не сразу,
+    // поэтому после двух сетевых отказов подряд остальное не пробуется.
+    let mut misses = 0;
+    let blobs = match blobs {
+        Some(b) if !far.is_empty() && b.can_download().await => Some(b),
+        _ => None,
+    };
     let mut lost = Vec::new();
-    for u in notes.used_files().into_values() {
-        if let Err(e) = fetch(notes, blobs, &u.file).await {
-            tracing::warn!("файл заметки не скачался перед сменой ключа: {e:#}");
-            lost.push(u.file.name);
+    for f in far {
+        let res = match blobs.filter(|_| misses < 2) {
+            Some(b) => fetch(notes, b, &f).await.map(|_| ()),
+            None => Err(anyhow::anyhow!("{}", tr("нет связи с сервером"))),
+        };
+        let gone = |e: &anyhow::Error| {
+            e.downcast_ref::<clipwire_core::proto::BlobFail>()
+                == Some(&clipwire_core::proto::BlobFail::NotFound)
+        };
+        misses = match &res {
+            Err(e) if !gone(e) => misses + 1,
+            _ => 0,
+        };
+        if let Err(e) = res {
+            tracing::warn!("файл заметки не скачался перед уходом из группы: {e:#}");
+            lost.push(f.name);
         }
     }
     lost
@@ -789,16 +949,120 @@ mod tests {
                 s.sent.insert(BlobId([1; 16]), SERVER_PLACE.into());
                 s.sent.insert(BlobId([2; 16]), "s3".into());
             });
-            f.set_listed(NoteId([1; 16]), vec![BlobId([1; 16])]);
+            f.listing(NoteId([1; 16]), &[BlobId([1; 16])]);
         };
         f.session([1; 32], true);
         fill();
         f.session([1; 32], true);
-        assert_eq!(f.read(|s| (s.sent.len(), s.listed.len())), (2, 1));
+        assert_eq!(f.read(|s| (s.sent.len(), s.held.len())), (2, 1));
         f.server_restarted();
-        assert_eq!(f.read(|s| (s.sent.len(), s.listed.len())), (1, 0));
+        assert_eq!(f.read(|s| (s.sent.len(), s.held.len())), (1, 0));
         fill();
         f.session([2; 32], true);
-        assert_eq!(f.read(|s| (s.sent.len(), s.listed.len())), (0, 0));
+        assert_eq!(f.read(|s| (s.sent.len(), s.held.len())), (0, 0));
+    }
+
+    fn arrive(notes: &Notes, id: NoteId, rev: u64, note: clipwire_core::Note) {
+        notes.broadcast(crate::notes::Incoming {
+            id,
+            rev,
+            note: Some(note),
+        });
+    }
+
+    /// Сервер ответил, что файла у него нет: заливка считается несделанной.
+    /// Внешнего хранилища ответ не касается.
+    #[test]
+    fn missing_on_server_is_sent_again() {
+        let (_t, notes) = setup("missing");
+        let (f, id) = (&notes.files, NoteId([1; 16]));
+        let (a, b) = (BlobId([1; 16]), BlobId([2; 16]));
+        f.edit(|s| {
+            s.sent.insert(a, SERVER_PLACE.into());
+            s.sent.insert(b, "s3".into());
+        });
+        f.listing(id, &[a, b]);
+        f.set_listed(id, vec![a, b], &[a, b]);
+        assert!(f.is_listed(&id, &[a, b]));
+        assert_eq!(f.read(|s| s.sent.keys().copied().collect::<Vec<_>>()), [b]);
+        // Новая сессия сверяет список заново, и пустой тоже: ответ на него мог
+        // не дойти.
+        f.session([0; 32], true);
+        assert!(!f.is_listed(&id, &[a, b]) && !f.is_listed(&id, &[]));
+        f.set_listed(id, vec![], &[]);
+        f.session([0; 32], true);
+        assert!(f.is_listed(&id, &[]));
+    }
+
+    /// Удалённая заметка ожила: сервер её файлы уже отпустил, список нужен
+    /// заново, хотя он прежний.
+    #[test]
+    fn revived_note_is_listed_again() {
+        let (t, notes) = setup("revive");
+        let src = t.0.join("a.txt");
+        std::fs::write(&src, b"a").unwrap();
+        let f = notes.files.attach(&src, None).unwrap();
+        let note = notes.create(vec![Line::new_file(&f).unwrap()]).unwrap();
+        let (id, live) = (note.id, note.note);
+        assert!(notes.accepted(&id, 1, live.clone()));
+        assert_eq!(notes.unlisted(), [(id, 1, vec![f.blob])]);
+        notes.files.listing(id, &[f.blob]);
+        notes.files.set_listed(id, vec![f.blob], &[]);
+        assert_eq!(notes.unlisted(), []);
+
+        let gone = clipwire_core::Note {
+            lines: vec![],
+            deleted: true,
+            seq: live.seq + 1,
+            ..live.clone()
+        };
+        arrive(&notes, id, 2, gone);
+        assert_eq!(notes.unlisted(), []);
+        let back = clipwire_core::Note {
+            seq: live.seq + 2,
+            ..live
+        };
+        arrive(&notes, id, 3, back);
+        assert_eq!(notes.unlisted(), [(id, 3, vec![f.blob])]);
+    }
+
+    /// Отказ виден на карточке и повторяется только по просьбе.
+    #[test]
+    fn refused_list_is_shown_and_retried() {
+        let (t, notes) = setup("refused");
+        let src = t.0.join("a.txt");
+        std::fs::write(&src, b"a").unwrap();
+        let f = notes.files.attach(&src, None).unwrap();
+        let v = notes.create(vec![Line::new_file(&f).unwrap()]).unwrap();
+        notes.accepted(&v.id, 1, v.note);
+        notes
+            .files
+            .set_refused(v.id, vec![f.blob], "нет места".into());
+        assert_eq!(notes.unlisted(), []);
+        assert_eq!(notes.files.status(&f).error.as_deref(), Some("нет места"));
+        notes.retry_file(f.blob);
+        assert_eq!(notes.unlisted().len(), 1);
+        assert_eq!(notes.files.status(&f).error, None);
+    }
+
+    /// «Сохранить как…»: папка целиком, соседи и уже существующая не тронуты.
+    #[test]
+    fn saved_folder_keeps_everything_and_neighbours() {
+        let (t, _notes) = setup("save");
+        let (from, to) = (t.0.join("из"), t.0.join("Проект"));
+        std::fs::create_dir_all(from.join("в")).unwrap();
+        for n in [".gitignore", "a.log", "в/b.txt"] {
+            std::fs::write(from.join(n), b"*.log").unwrap();
+        }
+        std::fs::write(t.0.join("Проект.tar"), b"tar").unwrap();
+        save_dir(&from, &to, true).unwrap();
+        for n in [".gitignore", "a.log", "в/b.txt"] {
+            assert_eq!(std::fs::read(to.join(n)).unwrap(), b"*.log");
+        }
+        assert_eq!(std::fs::read(t.0.join("Проект.tar")).unwrap(), b"tar");
+        #[cfg(windows)]
+        assert!(std::fs::read(format!("{}:Zone.Identifier", to.join("a.log").display())).is_ok());
+        assert!(save_dir(&from, &to, true).is_err());
+        assert_eq!(std::fs::read_dir(&t.0).unwrap().count(), 4);
     }
 }

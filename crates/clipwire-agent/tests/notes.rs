@@ -27,6 +27,13 @@ fn temp(name: &str) -> PathBuf {
 }
 
 async fn start_server(guards: Guards) -> Result<(clipwire_server::Running, ServerInfo)> {
+    start_server_with(guards, 64 * 1024 * 1024).await
+}
+
+async fn start_server_with(
+    guards: Guards,
+    blob_quota: u64,
+) -> Result<(clipwire_server::Running, ServerInfo)> {
     let config = Config {
         data_dir: temp("server"),
         public_url: "http://unused".into(),
@@ -38,7 +45,7 @@ async fn start_server(guards: Guards) -> Result<(clipwire_server::Running, Serve
         history_len: 10,
         ttl: Duration::from_secs(3600),
         max_file_bytes: 8 * 1024 * 1024,
-        blob_quota: 64 * 1024 * 1024,
+        blob_quota,
         blob_total_quota: u64::MAX,
         blob_stall: Duration::from_secs(10),
     };
@@ -231,6 +238,21 @@ impl Dev {
         Ok(())
     }
 
+    /// Файл скачивается, пусть и не с первого раза: его заливают заново.
+    async fn can_get(&mut self, f: &NoteFile, bytes: &[u8]) -> Result<()> {
+        let t0 = std::time::Instant::now();
+        loop {
+            match note_files::fetch(&self.notes, &self.blobs, f).await {
+                Ok(p) => {
+                    assert_eq!(std::fs::read(p)?, bytes);
+                    return Ok(());
+                }
+                Err(e) if t0.elapsed() > T => return Err(e),
+                Err(_) => tokio::time::sleep(Duration::from_millis(200)).await,
+            }
+        }
+    }
+
     fn append(&self, id: &NoteId, text: &str) -> Result<()> {
         let v = self.notes.get(id).context("нет заметки")?;
         let mut lines = v.note.lines.clone();
@@ -399,7 +421,11 @@ async fn files_reach_group_and_new_key() -> Result<()> {
     std::fs::remove_file(&src)?;
     assert!(a.notes.files.local(&doc).is_none());
 
-    assert!(note_files::fetch_all(&a.notes, &a.blobs).await.is_empty());
+    assert!(
+        note_files::fetch_all(&a.notes, Some(&a.blobs))
+            .await
+            .is_empty()
+    );
     let ids = a.ctl.list_devices().await.map_err(anyhow::Error::msg)?;
     let confirmed = ids.iter().map(|d| d.device).collect();
     let new = a.ctl.rekey(Vec::new(), confirmed).await;
@@ -418,6 +444,52 @@ async fn files_reach_group_and_new_key() -> Result<()> {
     a.notes.save(&id, &lines[..1], lines.clone())?;
     c.has(&[&["Картинка.png", "смета.txt"]]).await?;
     for d in [&mut a, &mut c] {
+        assert!(d.failed.is_empty(), "{:?}", d.failed);
+        d.stop().await?;
+    }
+    server.shutdown().await
+}
+
+/// Сервер стёр файл убранной строки (места под обычные файлы нет, и срока у
+/// него не было), а строку вернули; заметку удалили, а она ожила правкой с
+/// другого устройства. Оба раза файл заливается заново.
+#[tokio::test(flavor = "multi_thread")]
+async fn returned_file_is_uploaded_again() -> Result<()> {
+    let (server, info) = start_server_with(Guards::default(), 0).await?;
+    let key = GroupKey::generate()?;
+    let mut a = Dev::new("A", &info, &key)?;
+    let mut b = Dev::new("B", &info, &key)?;
+    let src = a.dir.join("смета.txt");
+    std::fs::write(&src, b"abc")?;
+    let doc = a.notes.files.attach(&src, None)?;
+    let id = a.notes.create(vec![Line::new_file(&doc)?])?.id;
+    a.start().await?;
+    b.start().await?;
+    a.sent(&[&doc]).await?;
+    b.has(&[&["смета.txt"]]).await?;
+
+    // Убрали и вернули. У B копии нет, залить может только A.
+    let lines = a.notes.get(&id).context("нет заметки")?.note.lines;
+    a.notes.save(&id, &lines, text("пусто")?)?;
+    b.has(&[&["пусто"]]).await?;
+    // Список без файла уходит следом за правкой.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let now = a.notes.get(&id).context("нет заметки")?.note.lines;
+    a.notes.save(&id, &now, lines.clone())?;
+    b.has(&[&["смета.txt"]]).await?;
+    b.can_get(&doc, b"abc").await?;
+    std::fs::remove_dir_all(b.dir.join("notes").join("files").join(doc.blob.hex()))?;
+
+    // B правит без связи, A удаляет: правка возвращает заметку с файлом.
+    b.stop().await?;
+    b.append(&id, "от B")?;
+    a.notes.delete(&id)?;
+    a.has(&[]).await?;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    b.start().await?;
+    a.has(&[&["смета.txt", "от B"]]).await?;
+    b.can_get(&doc, b"abc").await?;
+    for d in [&mut a, &mut b] {
         assert!(d.failed.is_empty(), "{:?}", d.failed);
         d.stop().await?;
     }

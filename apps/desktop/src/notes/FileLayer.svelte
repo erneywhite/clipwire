@@ -121,7 +121,18 @@
   }
 
   // ── Вложение ──
-  export async function attach(source: FileSource, confirmed = false) {
+  let running: Promise<void> | null = null
+  export const attaching = () => running
+  export const asks = () => ask !== null
+
+  export function attach(source: FileSource, confirmed = false): Promise<void> {
+    const one = Promise.all([running, add(source, confirmed)]).then(() => {
+      if (running === one) running = null
+    })
+    return (running = one)
+  }
+
+  async function add(source: FileSource, confirmed: boolean) {
     ask = null
     onerror('')
     adding++

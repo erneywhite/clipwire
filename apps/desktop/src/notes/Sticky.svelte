@@ -28,6 +28,18 @@
   let warned = false
 
   async function canClose(): Promise<boolean> {
+    // Вместе с окном пропал бы и файл, который ещё копируется.
+    const files = editor?.attaching()
+    if (files) {
+      clearTimeout(timer)
+      info = t('Файл копируется, окно закроется следом')
+      await files
+      info = ''
+      if (editor?.asks()) {
+        void api.noteDetach(id)
+        return false
+      }
+    }
     const saved = await (editor?.flush() ?? true)
     if (saved || warned) return true
     warned = true

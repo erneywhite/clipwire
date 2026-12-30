@@ -76,6 +76,8 @@ windows = { version = "0.62.2", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_KeyboardAndMouse",
+    # Файлы заметок: считает ли Windows этот тип опасным (`AssocIsDangerous`).
+    "Win32_UI_Shell",
     "Win32_System_Registry",
     "Win32_Media_Audio",
     # Канал MCP: DACL именованного канала только для текущего пользователя.

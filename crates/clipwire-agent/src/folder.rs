@@ -103,6 +103,13 @@ pub fn scan_dir(root: &Path) -> Result<DirScan, ScanError> {
     )
 }
 
+/// [`scan_dir`] для копии, которую сделал сам Clipwire: правила «не
+/// отправлять» её уже касались или были другими у автора, второй раз они
+/// выкинули бы часть содержимого.
+pub fn scan_copy(root: &Path) -> Result<DirScan, ScanError> {
+    scan_dir_limited(root, MAX_ENTRIES, MAX_DEPTH, &|_| false, false)
+}
+
 type IgnoreChain = Vec<std::sync::Arc<ignore::gitignore::Gitignore>>;
 
 /// `.gitignore` папки, если он есть и разбирается. Непонятные строки

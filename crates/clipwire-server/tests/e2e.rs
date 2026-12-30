@@ -2075,7 +2075,15 @@ async fn note_files_are_held_by_server() -> Result<()> {
     write_msg(&mut a.send, &files(5)).await?;
     assert_eq!(a.next_pin().await?, done(5, NoteFilesStatus::Stale));
     write_msg(&mut a.send, &files(1)).await?;
-    assert_eq!(a.next_pin().await?, done(1, NoteFilesStatus::Saved));
+    assert_eq!(
+        a.next_pin().await?,
+        done(
+            1,
+            NoteFilesStatus::Saved {
+                missing: vec![blob]
+            }
+        )
+    );
 
     assert!(matches!(old.next_pin().await?, ServerMsg::NoteChanged(_)));
     write_msg(&mut old.send, &set(1)).await?;

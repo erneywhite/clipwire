@@ -556,7 +556,11 @@ pub fn pin_job(
     };
     let dest = outbox_path(outbox, blob);
     if f.is_dir {
-        let scan = crate::folder::scan_dir(bytes.path()).map_err(|e| anyhow!("{e}"))?;
+        let scan = match bytes {
+            crate::pin_files::Bytes::Source(p) => crate::folder::scan_dir(p),
+            crate::pin_files::Bytes::Cache(p) => crate::folder::scan_copy(p),
+        };
+        let scan = scan.map_err(|e| anyhow!("{e}"))?;
         ensure!(
             scan.bytes == f.size,
             tr("папка изменилась после копирования")
@@ -1865,6 +1869,12 @@ impl Blobs {
         self.storage
             .location()
             .unwrap_or_else(|| SERVER_PLACE.to_string())
+    }
+
+    /// Есть ли откуда скачать файл заметки: сервер на связи или группа хранит
+    /// файлы отдельно. Связь ждёт недолго.
+    pub(crate) async fn can_download(&self) -> bool {
+        self.storage.external().is_some() || self.wait_conn(WAIT_CONN).await.is_some()
     }
 
     fn notes_area(&self) -> Option<(u64, Arc<dyn ObjectStore>)> {
