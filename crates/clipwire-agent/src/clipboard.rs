@@ -106,6 +106,19 @@ pub fn read_image() -> Option<clipwire_core::Content> {
     linux::read().filter(|c| matches!(c, clipwire_core::Content::Image { .. }))
 }
 
+/// Файлы, которые сейчас лежат в буфере ОС.
+pub fn read_files() -> Option<Vec<clipwire_core::FileRef>> {
+    #[cfg(windows)]
+    return win::read_files();
+    #[cfg(target_os = "macos")]
+    return mac::read_files(&objc2_app_kit::NSPasteboard::generalPasteboard());
+    #[cfg(target_os = "linux")]
+    return match linux::read()? {
+        clipwire_core::Content::Files(f) => Some(f),
+        _ => None,
+    };
+}
+
 /// Текст из буфера ОС (у форматированного — его простой текст).
 #[cfg(target_os = "linux")]
 pub fn read_text() -> Option<String> {
@@ -987,7 +1000,7 @@ mod win {
     }
 
     /// Файлы из буфера (CF_HDROP): имена, размеры, у картинок — размеры в пикселях.
-    fn read_files() -> Option<Vec<clipwire_core::FileRef>> {
+    pub(super) fn read_files() -> Option<Vec<clipwire_core::FileRef>> {
         use clipboard_win::raw;
         const CF_HDROP: u32 = 15;
         if !raw::is_format_avail(CF_HDROP) {

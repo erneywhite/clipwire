@@ -127,7 +127,7 @@ fn err(e: anyhow::Error) -> String {
 /// могли не записать в историю (пауза, исключение), и тогда последняя запись
 /// — это не то, что вставляет человек.
 fn is_pasted(files: &[FileRef], names: &[String]) -> bool {
-    names.is_empty() || names.iter().any(|n| files.iter().any(|f| f.name == *n))
+    !names.is_empty() && names.iter().all(|n| files.iter().any(|f| f.name == *n))
 }
 
 enum Found {
@@ -164,6 +164,16 @@ fn find(state: &AppState, source: Source) -> CmdResult<(Found, bool)> {
                 && is_pasted(f, &names)
             {
                 return last.ok_or_else(none);
+            }
+            // В истории их нет (пауза, исключение, страница не видит имён),
+            // но человек вставляет их сам.
+            if let Some(f) = clipwire_agent::clipboard::read_files() {
+                let same = matches!(&last, Some((Found::Files(l, _), _))
+                    if l.iter().map(|x| &x.path).eq(f.iter().map(|x| &x.path)));
+                return match last {
+                    Some(l) if same => Ok(l),
+                    _ => Ok((Found::Files(f, None), false)),
+                };
             }
             // Снимок экрана и картинка из программы.
             if let Some(Content::Image { png, .. }) = clipwire_agent::clipboard::read_image() {
@@ -520,7 +530,8 @@ mod tests {
             name: name.into(),
             ..clipwire_agent::clipboard::local_file_ref(Path::new("x"))
         };
-        assert!(is_pasted(&[f("a.txt")], &[]));
+        assert!(!is_pasted(&[f("a.txt")], &[]));
+        assert!(!is_pasted(&[f("a.txt")], &["a.txt".into(), "b.txt".into()]));
         assert!(is_pasted(&[f("a.txt"), f("b.txt")], &["b.txt".into()]));
         assert!(!is_pasted(&[f("a.txt")], &["image.png".into()]));
     }

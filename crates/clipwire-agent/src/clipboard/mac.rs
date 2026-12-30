@@ -237,7 +237,7 @@ fn tiff_to_png(tiff: &NSData) -> Option<Vec<u8>> {
 }
 
 /// Файлы и папки: по ссылке `public.file-url` в каждом элементе буфера.
-fn read_files(pb: &NSPasteboard) -> Option<Vec<FileRef>> {
+pub(super) fn read_files(pb: &NSPasteboard) -> Option<Vec<FileRef>> {
     let items = pb.pasteboardItems()?;
     let files: Vec<_> = items
         .iter()
