@@ -5,6 +5,7 @@
   import { t } from '../lib/i18n'
   import { deviceName } from '../lib/platform'
   import { dueShort, isLate } from './due'
+  import { PAPERCLIP } from './files'
   import { plain } from './md'
 
   let {
@@ -37,6 +38,14 @@
   }
 </script>
 
+{#snippet clips(r: NoteRow)}
+  {#if r.files}
+    <span class="clips" title={t('Файлов и картинок: {n}', { n: r.files })}>
+      &nbsp;· <svg viewBox="0 0 24 24" aria-hidden="true"><path d={PAPERCLIP} /></svg>{r.files}
+    </span>
+  {/if}
+{/snippet}
+
 <div class="scroll">
   <ul bind:this={list} role="listbox" aria-label={t('Заметки')}>
     {#each rows as r (r.id)}
@@ -58,9 +67,9 @@
           <b>{plain(r.title) || t('Пустая заметка')}</b>
           {#if r.excerpt}<span class="ex">{plain(r.excerpt)}</span>{/if}
           {#if r.due}
-            <span class="meta"><span class:late={isLate(r.due)}>{dueShort(r.due)}</span>{count(r).map((c) => ` · ${c}`)}</span>
+            <span class="meta"><span class:late={isLate(r.due)}>{dueShort(r.due)}</span>{count(r).map((c) => ` · ${c}`)}{@render clips(r)}</span>
           {:else}
-            <span class="meta">{meta(r)}</span>
+            <span class="meta">{meta(r)}{@render clips(r)}</span>
           {/if}
         </div>
       </li>
@@ -127,6 +136,14 @@
     font-family: var(--font-mono);
     font-size: var(--text-xs);
     color: var(--c-muted);
+  }
+  .meta .clips svg {
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    margin: 0 2px 0 0;
+    stroke: currentColor;
+    vertical-align: -2px;
   }
   .late {
     color: var(--c-danger);

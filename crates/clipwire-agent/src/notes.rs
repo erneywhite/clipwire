@@ -23,9 +23,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
-use clipwire_core::note::{Line, MAX_NOTE_BYTES, NoteError, merge, note_ext};
-use clipwire_core::{DeviceId, ExtList, Note, NoteId};
+use clipwire_core::note::{Line, MAX_NOTE_BYTES, NoteError, NoteFile, merge, note_ext};
+use clipwire_core::{BlobId, DeviceId, ExtList, Note, NoteId};
 use serde::{Deserialize, Serialize};
+
+use crate::note_files::Used;
 
 /// Папка заметок в каталоге данных.
 pub const NOTES_DIR: &str = "notes";
@@ -184,6 +186,8 @@ pub struct Notes {
     /// Файлы, которые не прочитались при запуске: перед записью поверх они
     /// откладываются в сторону.
     unreadable: Mutex<HashSet<PathBuf>>,
+    /// Файлы и картинки заметок.
+    pub files: crate::note_files::NoteFiles,
     /// Будит движок: появилась своя правка.
     pub(crate) wake: tokio::sync::Notify,
 }
@@ -247,6 +251,7 @@ impl Notes {
             }
         }
         Ok(Arc::new(Self {
+            files: crate::note_files::NoteFiles::open(&dir),
             dir,
             book: Mutex::new(Book {
                 index,
@@ -529,7 +534,7 @@ impl Notes {
         }
         self.write(&id, b.index.generation, &rec)?;
         let v = view(&Folders::of(b), id, &rec);
-        b.notes.insert(id, rec);
+        self.keep(b, id, rec);
         self.wake.notify_one();
         Ok(v)
     }
@@ -679,8 +684,60 @@ impl Notes {
         if let Err(e) = &res {
             tracing::warn!("заметка не сохранилась на диск: {e:#}");
         }
-        b.notes.insert(id, rec);
+        self.keep(b, id, rec);
         res.is_ok()
+    }
+
+    fn keep(&self, b: &mut Book, id: NoteId, rec: Rec) {
+        let new = blob_ids(&rec.mine);
+        let old = (b.notes.insert(id, rec)).map_or(Vec::new(), |r| blob_ids(&r.mine));
+        self.files.note_changed(&old, &new);
+    }
+
+    /// Файлы живых заметок. Файл, который остался только в версии сервера,
+    /// тоже нужен: своя правка до него ещё не дошла и может не пройти.
+    pub(crate) fn used_files(&self) -> BTreeMap<BlobId, Used> {
+        let b = self.lock();
+        let mut out = BTreeMap::new();
+        for (id, r) in &b.notes {
+            let base = r.base.as_ref().map(blob_ids).unwrap_or_default();
+            let listed = r.rev != 0 && !base.is_empty() && self.files.is_listed(id, &base);
+            for file in r.base.iter().chain([&r.mine]).flat_map(Note::files) {
+                let listed = listed && base.contains(&file.blob);
+                let u = out.entry(file.blob).or_insert(Used { file, listed });
+                u.listed |= listed;
+            }
+        }
+        out
+    }
+
+    /// Файл из заметок или только что вложенный.
+    pub fn file(&self, blob: BlobId) -> Option<NoteFile> {
+        let used = self.used_files().remove(&blob).map(|u| u.file);
+        used.or_else(|| self.files.fresh(blob))
+    }
+
+    /// Удалить копии файлов, которые давно выпали из заметок. В группе это
+    /// делает движок (`note_files::run`).
+    pub fn sweep_files(&self) {
+        (self.files).sweep(&self.used_files(), crate::history::now_ms());
+    }
+
+    /// Выход из группы: файлы, которые лежат только в её хранилище и рядом с
+    /// оригиналом, снова хранятся копией.
+    pub fn keep_file_copies(&self) {
+        let used: Vec<NoteFile> = (self.used_files().into_values()).map(|u| u.file).collect();
+        self.files.keep_copies(&used);
+    }
+
+    /// Заметки, список файлов которых сервер ещё не подтвердил: id, `rev` и
+    /// список. Заметка со своей неотправленной правкой ждёт её приёма.
+    pub(crate) fn unlisted(&self) -> Vec<(NoteId, u64, Vec<BlobId>)> {
+        (self.lock().notes.iter())
+            .filter(|(_, r)| r.rev != 0 && !r.mine.deleted && !r.edited())
+            .map(|(id, r)| (*id, r.rev, blob_ids(&r.mine)))
+            .filter(|(id, _, b)| !self.files.is_listed(id, b))
+            .collect()
     }
 
     /// Сдвинуть курсор на следующую по порядку правку. `true` — между ней и
@@ -705,6 +762,7 @@ impl Notes {
         for r in b.notes.values_mut() {
             r.rev = 0;
         }
+        self.files.server_restarted();
         self.save_index(b);
     }
 
@@ -713,6 +771,14 @@ impl Notes {
             tracing::warn!("{INDEX_FILE} заметок не сохранился: {e:#}");
         }
     }
+}
+
+/// Файлы заметки без повторов.
+fn blob_ids(n: &Note) -> Vec<BlobId> {
+    let mut v: Vec<BlobId> = n.files().map(|f| f.blob).collect();
+    v.sort();
+    v.dedup();
+    v
 }
 
 /// Имя папки без лишних пробелов и переносов, не длиннее [`MAX_FOLDER_CHARS`].
@@ -777,7 +843,7 @@ fn note_id(path: &Path) -> Option<NoteId> {
     Some(NoteId(id))
 }
 
-fn read_file<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+pub(crate) fn read_file<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     let raw = match std::fs::read(path) {
         Ok(r) => r,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -787,7 +853,7 @@ fn read_file<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     Ok(Some(postcard::from_bytes(&plain)?))
 }
 
-fn write_file<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+pub(crate) fn write_file<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let plain = postcard::to_stdvec(value)?;
     crate::state::write_atomic(path, &crate::secret::protect(&plain)?)
 }

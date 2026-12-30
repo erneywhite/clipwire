@@ -52,6 +52,10 @@ pub const RESERVE_REFRESH: Duration = Duration::from_secs(5 * 60);
 /// 255 UTF-16-единиц на компонент пути в Windows.
 const MAX_NAME_CHARS: usize = 120;
 
+/// Место файла заметки: хранилище сервера Clipwire. Внешнее — см.
+/// [`Blobs::note_place`].
+pub(crate) const SERVER_PLACE: &str = "server";
+
 // ---------------------------------------------------------------- имена и кэш
 
 /// Каталог кэша скачанных файлов: `<state dir>/files`.
@@ -1849,21 +1853,114 @@ impl Blobs {
         origin: DeviceId,
         place: Option<BlobPlace>,
     ) -> Result<PathBuf> {
+        let external = self.storage.external();
+        let (p, _) = self
+            .download_to(f, origin, place, &self.files_dir, move || external)
+            .await?;
+        Ok(p)
+    }
+
+    /// Где сейчас хранить файлы заметок.
+    pub(crate) fn note_place(&self) -> String {
+        self.storage
+            .location()
+            .unwrap_or_else(|| SERVER_PLACE.to_string())
+    }
+
+    fn notes_area(&self) -> Option<(u64, Arc<dyn ObjectStore>)> {
+        let (v, s) = self.storage.external()?;
+        Some((v, Arc::new(crate::storage::NotesArea(s))))
+    }
+
+    /// Скачать файл заметки в `dir`. Второе — где он нашёлся.
+    pub(crate) async fn download_note_file(
+        &self,
+        f: &FileRef,
+        dir: &Path,
+    ) -> Result<(PathBuf, String)> {
+        let place = self.note_place();
+        let area = self.notes_area();
+        // Прямой передачи у файлов заметок нет, источник не важен.
+        let (p, external) = self
+            .download_to(f, DeviceId([0; 32]), None, dir, move || area)
+            .await?;
+        Ok((p, if external { place } else { SERVER_PLACE.into() }))
+    }
+
+    /// Залить файл заметки. Возвращает, где он теперь лежит. Внешнее
+    /// хранилище отказало насовсем — файл идёт через сервер, как и файлы
+    /// истории.
+    pub(crate) async fn upload_note_file(&self, job: &UploadJob) -> Result<String, UploadError> {
+        let progress = |done| {
+            self.transfers
+                .progress(job.blob, Direction::Up, done, job.size)
+        };
+        let place = self.note_place();
+        let mut res = Err(UploadError::Missing);
+        let mut to_server = true;
+        if let Some((_, store)) = self.notes_area() {
+            let up =
+                crate::storage::external::upload(store.as_ref(), &self.key, job, progress).await;
+            to_server = matches!(&up, Err(UploadError::External(e)) if !e.retryable());
+            match up {
+                Err(UploadError::External(e)) if to_server => self.storage.warn(trf(
+                    "Внешнее хранилище отказало ({e}), файл отправляется через сервер Clipwire",
+                    &[("e", &e)],
+                )),
+                up => res = up.map(|()| place),
+            }
+        }
+        if to_server {
+            res = match self.wait_conn(WAIT_CONN).await {
+                Some(conn) => upload_blob(&conn, &self.key, job, progress)
+                    .await
+                    .map(|()| SERVER_PLACE.to_string()),
+                None => Err(net(anyhow!(tr("нет связи с сервером")))),
+            };
+        }
+        self.transfers.finish(
+            job.blob,
+            Direction::Up,
+            job.size,
+            res.as_ref().map(|_| ()).map_err(ToString::to_string),
+        );
+        res
+    }
+
+    /// Убрать файл заметки из внешнего хранилища, если оно всё ещё выбрано.
+    pub(crate) async fn drop_note_file(&self, blob: BlobId, place: &str) {
+        if let Some((_, store)) = self.notes_area()
+            && self.note_place() == place
+        {
+            self.drop_external_in(store.as_ref(), blob).await;
+        }
+    }
+
+    /// Скачать файл в `<dir>/<blob>/<имя>`. `external` — где его искать, кроме
+    /// сервера. Второе в ответе — нашёлся ли он там (уже скачанный — нет).
+    async fn download_to(
+        &self,
+        f: &FileRef,
+        origin: DeviceId,
+        place: Option<BlobPlace>,
+        dir: &Path,
+        external: impl FnOnce() -> Option<(u64, Arc<dyn ObjectStore>)>,
+    ) -> Result<(PathBuf, bool)> {
         let blob = f.blob.ok_or_else(|| {
             anyhow!(trf(
                 "файл «{name}» не передавался с устройства",
                 &[("name", &f.name)]
             ))
         })?;
-        if let Some(p) = cached_file(&self.files_dir, f) {
-            return Ok(p);
+        if let Some(p) = cached_file(dir, f) {
+            return Ok((p, false));
         }
         let lock = self.download_lock(blob);
         let _g = lock.lock().await;
-        if let Some(p) = cached_file(&self.files_dir, f) {
-            return Ok(p);
+        if let Some(p) = cached_file(dir, f) {
+            return Ok((p, false));
         }
-        let dest = cache_path(&self.files_dir, blob, &f.name);
+        let dest = cache_path(dir, blob, &f.name);
         // Папка качается архивом рядом с будущей папкой.
         let target = if f.is_dir {
             crate::folder::with_suffix(&dest, ".tar")
@@ -1893,10 +1990,11 @@ impl Blobs {
                     }
                     (self.storage.external(), Waits::default())
                 }
-                None => (self.storage.external(), Waits::untagged()),
+                None => (external(), Waits::untagged()),
             };
             let progress = |done| self.transfers.progress(blob, Direction::Down, done, size);
             let wait_until = Instant::now() + PIN_FILE_WAIT;
+            let mut outside = false;
             let got = loop {
                 let from_external = match (f.p2p, external.clone()) {
                     (false, Some((_, store))) => {
@@ -1911,7 +2009,10 @@ impl Blobs {
                         )
                         .await
                         {
-                            Ok(p) => Some(p),
+                            Ok(p) => {
+                                outside = true;
+                                Some(p)
+                            }
                             // Файла во внешнем хранилище нет: его отправили через
                             // сервер (хранилище было недоступно) или раньше выбора.
                             Err(GetError::Gone) => None,
@@ -1961,14 +2062,14 @@ impl Blobs {
             // ставится до того, как путь уйдёт в буфер или в «Открыть».
             if !f.is_dir {
                 mark_from_internet(&got);
-                return Ok(got);
+                return Ok((got, outside));
             }
             let (archive, out) = (got, dest.clone());
             tokio::task::spawn_blocking(move || {
                 crate::folder::unpack_archive(&archive, &out)?;
                 let _ = std::fs::remove_file(&archive);
                 mark_tree_from_internet(&out);
-                anyhow::Ok(out)
+                anyhow::Ok((out, outside))
             })
             .await?
         }

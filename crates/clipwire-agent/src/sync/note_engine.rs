@@ -13,11 +13,11 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use clipwire_core::note::NoteError;
 use clipwire_core::proto::io::write_msg;
-use clipwire_core::proto::{ClientMsg, NoteFail, NoteRecord, ServerMsg};
-use clipwire_core::{GroupKey, Note, NoteId};
+use clipwire_core::proto::{ClientMsg, NoteFail, NoteFilesStatus, NoteRecord, ServerMsg};
+use clipwire_core::{BlobId, GroupKey, Note, NoteId};
 
 use super::{Engine, Event};
-use crate::i18n::trf;
+use crate::i18n::{tr, trf};
 use crate::notes::{Incoming, Notes, Page};
 
 /// Сколько ждать тишины перед отправкой правки.
@@ -43,6 +43,10 @@ pub(super) struct NoteSession {
     /// поменяют.
     refused: HashMap<NoteId, Note>,
     rejects: HashMap<NoteId, u32>,
+    /// Сервер хранит файлы заметок (`clipwire/15`).
+    files: bool,
+    /// Отправленные списки файлов (`NoteFiles`), ответа ещё нет или отказ.
+    lists: HashMap<NoteId, (u64, Vec<BlobId>)>,
     /// Сообщения сервера, ещё не разобранные: разбор пишет на диск.
     inbox: VecDeque<ServerMsg>,
     out: Vec<ClientMsg>,
@@ -56,6 +60,7 @@ pub(super) fn is_note_msg(m: &ServerMsg) -> bool {
             | ServerMsg::NoteAccepted { .. }
             | ServerMsg::NoteRejected { .. }
             | ServerMsg::NoteFailed { .. }
+            | ServerMsg::NoteFilesDone { .. }
     )
 }
 
@@ -117,8 +122,15 @@ impl Engine {
     }
 
     /// Начало сессии: спросить страницы с курсора.
-    pub(super) fn notes_start(&mut self, supported: bool) {
-        self.ns = NoteSession::default();
+    pub(super) fn notes_start(&mut self, supported: bool, files: bool) {
+        self.ns = NoteSession {
+            files,
+            ..Default::default()
+        };
+        if let Some(n) = &self.notes {
+            let group = self.state.invite.group_key.group_id();
+            n.files.session(group.0, files);
+        }
         if supported && self.notes.is_some() {
             self.note_pull();
         }
@@ -169,6 +181,7 @@ impl Engine {
         let inbox = std::mem::take(&mut self.ns.inbox);
         self.ns = NoteSession {
             inbox,
+            files: self.ns.files,
             ..Default::default()
         };
         self.note_pull();
@@ -269,6 +282,33 @@ impl Engine {
                 self.note_refused(note_id, sent, &reason);
                 self.note_answered();
             }
+            ServerMsg::NoteFilesDone {
+                note_id,
+                rev,
+                status,
+            } => {
+                if self.ns.lists.get(&note_id).is_none_or(|l| l.0 != rev) {
+                    return;
+                }
+                match status {
+                    NoteFilesStatus::Saved => {
+                        if let Some((_, blobs)) = self.ns.lists.remove(&note_id) {
+                            self.on_notes(move |n| n.files.set_listed(note_id, blobs))
+                                .await;
+                        }
+                    }
+                    // Новая правка уже в пути, список уйдёт к ней.
+                    NoteFilesStatus::Stale => {}
+                    NoteFilesStatus::Failed(why) => {
+                        tracing::warn!(note = ?note_id, "сервер не принял файлы заметки: {why}");
+                        let text = match &why {
+                            NoteFail::NoSpace { .. } => tr("На сервере не хватило места под файлы заметки: они остались только здесь").to_string(),
+                            why => fail_text(why),
+                        };
+                        self.emit(Event::NoteFailed(text));
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -318,6 +358,21 @@ impl Engine {
                 body,
             });
             self.ns.busy.insert(id, note);
+        }
+        if !self.ns.files {
+            return;
+        }
+        for (note_id, rev, blobs) in notes.unlisted() {
+            let l = (rev, blobs);
+            if self.ns.busy.contains_key(&note_id) || self.ns.lists.get(&note_id) == Some(&l) {
+                continue;
+            }
+            self.ns.out.push(ClientMsg::NoteFiles {
+                note_id,
+                rev,
+                blobs: l.1.clone(),
+            });
+            self.ns.lists.insert(note_id, l);
         }
     }
 }

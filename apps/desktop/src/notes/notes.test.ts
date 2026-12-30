@@ -3,8 +3,9 @@
 // node src/notes/notes.test.ts, как остальные *.test.ts.
 import { strict as assert } from 'node:assert'
 import { undo } from 'prosemirror-history'
-import { AllSelection, TextSelection, type Command, type EditorState } from 'prosemirror-state'
+import { AllSelection, NodeSelection, TextSelection, type Command, type EditorState } from 'prosemirror-state'
 import { KIND, newLine, NOTE_ROOM, noteSize, sameLines, type Line } from './lines.ts'
+import { card, pastesFiles, thumbWidth, type NoteFile } from './files.ts'
 import { inline, parse, plain, serialize } from './md.ts'
 import { addClip, copyText, createState, format, type Mark, pasteText, replaceDoc, setDue, suggestion, toLines, toggleTask, typeBox } from './model.ts'
 import { NoteSync, type Note, type NoteView } from './sync.ts'
@@ -373,5 +374,44 @@ const t0 = performance.now()
 assert.deepEqual(inline('['.repeat(30_000)), [])
 inline('**a '.repeat(1000))
 assert.ok(performance.now() - t0 < 200, 'разбор длинной строки не тормозит')
+
+// ── Файлы ──
+const nf = (name: string, o: Partial<NoteFile> = {}): NoteFile => ({ blob: name, name, size: 2048, is_dir: false, width: 0, height: 0, ...o })
+const fl = (id: string, name: string): Line => ({ ...ln(id, name, KIND.file), ext: 'метка-' + id, file: nf(name) })
+{
+  const files = open(ln('a', 'текст'), fl('f', 'a.pdf'), ln('b', 'ниже'))
+  assert.ok(sameLines(toLines(files.doc), [ln('a', 'текст'), fl('f', 'a.pdf'), ln('b', 'ниже')]), 'файл проходит через редактор')
+  // Backspace под файлом сначала выбирает его.
+  let x = key(at(files, 2, 0), 'Backspace')
+  assert.ok(x.selection instanceof NodeSelection && x.doc.childCount === 3)
+  x = key(x, 'Backspace')
+  assert.deepEqual(toLines(x.doc).map((l) => l.text), ['текст', 'ниже'])
+  // Выбранный файл не заменяется ни вставкой, ни Enter.
+  const on = files.apply(files.tr.setSelection(NodeSelection.create(files.doc, files.doc.child(0).nodeSize)))
+  x = on.apply(pasteText(on, 'раз\nдва'))
+  assert.deepEqual(toLines(x.doc).map((l) => l.text), ['текст', 'a.pdf', 'раз', 'два', 'ниже'])
+  assert.deepEqual(toLines(key(on, 'Enter').doc).map((l) => l.text), ['текст', 'a.pdf', '', 'ниже'])
+  // Файлы встают под строку с курсором, под ними есть куда писать.
+  x = open(ln('a', 'текст'))
+  x = x.apply(addClip(x, [fl('f', '1.png'), fl('g', '2.png')]))
+  assert.deepEqual(toLines(x.doc).map((l) => l.text), ['текст', '1.png', '2.png', ''])
+  assert.deepEqual(toLines(x.doc).map((l) => l.ext), ['', 'метка-f', 'метка-g', ''])
+  // Файл первым и последним: стрелки заводят строку.
+  x = open(fl('f', 'a.pdf'))
+  x = x.apply(x.tr.setSelection(NodeSelection.create(x.doc, 0)))
+  assert.deepEqual(toLines(key(x, 'ArrowUp').doc).map((l) => l.kind), [KIND.text, KIND.file])
+  assert.deepEqual(toLines(key(x, 'ArrowDown').doc).map((l) => l.kind), [KIND.file, KIND.text])
+
+  assert.ok(pastesFiles('', ['a.png']) && !pastesFiles('', []) && !pastesFiles('текст', ['image.png']))
+  assert.ok(pastesFiles('/home/я/a.txt\nb', ['a.txt', 'b']) && pastesFiles('file:///a%20b.txt\r\n', []) && !pastesFiles('a.txt', []))
+  assert.deepEqual([thumbWidth(nf('', { width: 4000, height: 100 })), thumbWidth(nf('', { width: 10, height: 1000 })), thumbWidth(nf('', { width: 300, height: 200 }))], [240, 56, 150])
+  const st = (here: boolean, sent: boolean, error: string | null = null) => ({ here, sent, error })
+  assert.equal(card(nf('a.pdf'), st(true, true), 'group').meta, 'PDF · 2 КБ')
+  assert.equal(card(nf('a.pdf'), st(false, true), 'group').button, 'get')
+  assert.equal(card(nf('a.pdf'), st(true, false, 'нет места'), 'group').button, 'retry')
+  assert.equal(card(nf('a.pdf'), st(true, false), 'group').button, undefined)
+  assert.equal(card(nf('a.pdf'), st(true, false), 'local').meta, 'PDF · 2 КБ')
+  assert.equal(card(nf('a.pdf'), undefined, 'group', { direction: 'up', done: 512, total: 2048 }).part, 0.25)
+}
 
 console.log('заметки: всё прошло')

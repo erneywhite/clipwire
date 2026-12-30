@@ -20,6 +20,8 @@
   import FilePreview from './FilePreview.svelte'
   import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener'
   import NoteEditor from '../notes/NoteEditor.svelte'
+  import { picking } from '../notes/FileLayer.svelte'
+  import { askText, type AttachAsk } from '../notes/files'
   import NoteRows from '../notes/NoteRows.svelte'
   import FolderStrip from '../notes/FolderStrip.svelte'
   import type { Note } from '../notes/sync'
@@ -774,8 +776,9 @@
     const at = menu ?? { x: 24, y: 60 }
     closeMenu()
     try {
-      if (await api.noteAddEntry(note, entry.id, confirmed)) say(t('Добавлено в заметку'))
-      else showMenu({ entry, note, x: at.x, y: at.y, kind: 'note-ask' }, true)
+      const ask = await api.noteAddEntry(note, entry.id, confirmed)
+      if (!ask) say(t('Добавлено в заметку'))
+      else showMenu({ entry, note, ask, x: at.x, y: at.y, kind: 'note-ask' }, true)
     } catch (e) {
       error = String(e)
     }
@@ -1042,10 +1045,10 @@
   // Меню по правому клику: координаты в окне и запись, к которой оно.
   // 'delete' — выбор, как убрать закреплённую запись.
   // 'note' — в какую заметку добавить, 'note-ask' — согласие для записи
-  // «только здесь», 'note-delete' — удаление заметки `note`, 'note-folder' — в
+  // «только здесь» или большого файла, 'note-delete' — удаление заметки `note`, 'note-folder' — в
   // какую папку её положить. 'folder-*' — про папку `folder`.
   type MenuKind = 'actions' | 'delete' | 'pin' | 'note' | 'note-ask' | 'note-delete' | 'note-actions' | 'note-folder' | 'folder' | 'folder-name' | 'folder-remove'
-  type Menu = { x: number; y: number; entry: Entry | null; note: string | null; kind: MenuKind; folder?: string }
+  type Menu = { x: number; y: number; entry: Entry | null; note: string | null; kind: MenuKind; folder?: string; ask?: AttachAsk }
   let menu = $state<Menu | null>(null)
   let menuEl: HTMLElement | undefined = $state()
 
@@ -1316,7 +1319,8 @@
       // поэтому потеря фокуса и есть скрытие.
       getCurrentWindow().onFocusChanged(({ payload: focused }) => {
         if (focused) visible = true
-        else onHidden()
+        // Системное окно выбора файла окно вставки не прячет.
+        else if (!picking.now) onHidden()
       }),
     ]
     // Начальные передачи — после подписки, и событие новее не затирается.
@@ -1533,6 +1537,7 @@
             autofocus={open.focus}
             folder={open.folder}
             onclip={pasteClip}
+            onsay={say}
             oncreated={(id) => {
               if (open) open = { ...open, id }
               lastNote = id
@@ -1783,8 +1788,8 @@
       {/each}
     {:else if menu.kind === 'note-ask'}
       {@const note = menu.note}
-      <p class="menu-head wrap">{t('Эта запись не уходит на другие устройства, а заметка видна всей группе.')}</p>
-      <button role="menuitem" onclick={() => addToNote(m, note, true)}>{t('Всё равно добавить')}</button>
+      <p class="menu-head wrap">{askText(menu.ask!)}</p>
+      <button role="menuitem" onclick={() => addToNote(m, note, true)}>{menu.ask!.big ? t('Залить') : t('Всё равно добавить')}</button>
       <button role="menuitem" onclick={closeMenu}>{t('Не добавлять')}</button>
     {:else if menu.kind === 'pin'}
       <!-- Закреп заливает файлы в хранилище группы: большие — только с согласия. -->
@@ -1818,7 +1823,7 @@
     {#if m.kind === 'files' && m.files[0]?.local_path}
       <button role="menuitem" onclick={() => act((e) => showInFolder(e.files[0]))}>{t('Показать в папке')}</button>
     {/if}
-    {#if m.kind === 'text'}
+    {#if m.kind !== 'other'}
       <button role="menuitem" onclick={pickNote}>{t('В заметку')}<kbd>›</kbd></button>
     {/if}
     <button role="menuitem" onclick={() => act((e) => togglePin(e))}>{m.pinned ? t('Открепить') : t('Закрепить')}<kbd>{keys('Ctrl P')}</kbd></button>

@@ -785,6 +785,8 @@ pub async fn save_settings(
 pub async fn leave_group(window: WebviewWindow, app: AppHandle) -> CmdResult<()> {
     crate::admin::only_settings(&window)?;
     crate::stop_service(&app).await;
+    let notes = app.state::<AppState>().notes.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || notes.keep_file_copies()).await;
     let reset = app.state::<AppState>().paths.reset();
     app.state::<AppState>()
         .admin_stale

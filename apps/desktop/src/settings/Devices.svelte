@@ -46,6 +46,8 @@
   /** Когда открыли подтверждение: от этого момента считается «недавно появилось». */
   let shownAt = $state(0)
   let result = $state<RekeyResult | null>(null)
+  /** Файлы заметок, которые не скачались перед сменой ключа. */
+  let lostFiles = $state<string[]>([])
   let copied = $state(false)
   /** Галочка «Сменить ключ администратора сервера» при удалении: смена ключа
    *  группы ключ администратора у удалённого не отзывает. */
@@ -127,6 +129,7 @@
     adminCode = ''
     adminError = ''
     confirming = id
+    lostFiles = []
     loadStorage()
   }
 
@@ -177,6 +180,11 @@
     error = ''
     checking = false
     try {
+      // Файлы заметок этой группы сервер после смены ключа удалит. Чего здесь
+      // нет, скачать сейчас: потом это устройство зальёт их в новую группу.
+      const before = lostFiles
+      lostFiles = await api.noteFilesFetch()
+      if (lostFiles.length && !before.length) return
       const id = confirming
       // В команду уходит показанный список, а не свежий: устройство, которого
       // в диалоге не было, движок заметит и смену отменит.
@@ -440,9 +448,14 @@
       {:else if removing}
         <p class="hint warn">{adminKeyText(false)}</p>
       {/if}
+      {#if lostFiles.length}
+        <p class="hint warn" role="alert">
+          {t('Не скачались файлы из заметок: {names}. После смены ключа они останутся только на устройствах, где уже есть.', { names: lostFiles.join(', ') })}
+        </p>
+      {/if}
       <div class="buttons">
         <button class="danger" disabled={busy} onclick={run}>
-          {busy ? t('Меняю ключ…') : confirming ? t('Удалить устройство') : t('Сменить ключ')}
+          {busy ? t('Меняю ключ…') : lostFiles.length ? t('Всё равно сменить') : confirming ? t('Удалить устройство') : t('Сменить ключ')}
         </button>
         <button disabled={busy} onclick={() => (confirming = null)}>{t('Отмена')}</button>
       </div>

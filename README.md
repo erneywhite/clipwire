@@ -311,8 +311,8 @@ searches, Enter moves to the editor, Esc goes back.
 - Light Markdown works: `` `code` ``, `**bold**` (Ctrl+B), `[link](https://…)`. A code block starts
   with three backticks and Enter. The line with the cursor shows its source text. Ctrl+click opens
   a link (Cmd+click on macOS).
-- **Add to note** in the entry menu, or **From clipboard** under the note, adds copied text. Its
-  **Paste** button (shown on hover) pastes it into the previous window. The down arrow or a click below it moves to the
+- **Add to note** in the entry menu, or **From clipboard** under the note, adds what you copied:
+  text, a picture or a file. The **Paste** button on text (shown on hover) pastes it into the previous window. The down arrow or a click below it moves to the
   line under it; Enter at the start of the block adds a line above it.
 - **Detach note** shows the note in its own window that stays on top. It comes back in the same place
   after Clipwire restarts, and the next detached note opens at the size you last chose.
@@ -324,12 +324,29 @@ open folder, and search looks inside it. Right-click a folder to rename or remov
 stay, without a folder. An empty folder stays until you remove it. Folders are the same on every
 device in the group; versions before folders do not show them but keep them intact.
 
+### Files and pictures
+
+Paste a file, folder or picture into a note with Ctrl+V, pick it with the **File** button, add it from
+the history, or drop it onto a detached note. A picture shows as a thumbnail and a click opens it in
+full; a file opens in its own program. Clipwire does not run programs and scripts from a note, it
+shows them in their folder. The right-click menu has the rest: copy, save as, show in folder, remove.
+
+The note keeps a copy made when you attached the file, so you can edit, move or delete the original.
+Pictures up to 64 MB download to every device in the group by themselves; files have a **Download**
+button. Clipwire asks before uploading a file larger than your automatic upload limit. Note files are
+kept encrypted in the group storage with no expiry, and on the server they share space with pins
+(`CLIPWIRE_PIN_BYTES`, 2 GiB by default). Devices keep a file removed from a note for another week.
+
+Before the group key changes, Clipwire downloads the note files this device does not have and uploads
+them to the new group. If some cannot be downloaded, it lists them and asks whether to go on.
+
 If two devices change the same note while offline, the changes are merged line by line. When both
 changed the same line, both versions stay, the second one marked with its device.
 
 Notes are encrypted with the group key; the server sees only how many there are, their size and
 when they change. A note can be up to 256 KB. Syncing needs a server with protocol `clipwire/14`;
-with an older one notes stay on the device. There are no images or files yet. AI tools cannot see notes.
+with an older one notes stay on the device. Files need `clipwire/15`: until the server is updated, the
+note reaches everyone, while the file stays where it was attached and uploads by itself later. AI tools cannot see notes.
 
 ### Dates and reminders
 

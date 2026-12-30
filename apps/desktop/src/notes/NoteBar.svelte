@@ -3,6 +3,7 @@
   // шапке, поэтому там только значки.
   import { t } from '../lib/i18n'
   import { isMac } from '../lib/platform'
+  import { PAPERCLIP } from './files'
   import type { NoteAct } from './NoteEditor.svelte'
 
   let { onact, small = false }: { onact: (act: NoteAct) => void; small?: boolean } = $props()
@@ -13,6 +14,7 @@
     { id: 'link', title: t('Ссылка'), icon: 'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1' },
     { id: 'task', title: t('Пункт с галкой'), label: t('Пункт'), icon: 'M5 5h14v14H5zM8.5 12l2.5 2.5 4.5-5' },
     { id: 'remind', title: t('Дата и напоминание'), label: t('Напомнить'), icon: 'M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM12 8.5V12l2.5 1.5' },
+    { id: 'file', title: t('Вложить файл или картинку'), label: t('Файл'), icon: PAPERCLIP },
   ]
 </script>
 

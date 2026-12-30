@@ -7,8 +7,10 @@ import { keymap } from 'prosemirror-keymap'
 import { Fragment, Schema, Slice, type Node } from 'prosemirror-model'
 import {
   EditorState,
+  NodeSelection,
   Plugin,
   PluginKey,
+  Selection,
   TextSelection,
   type Command,
   type Transaction,
@@ -43,17 +45,27 @@ export const schema = new Schema({
       parseDOM: [{ tag: 'pre', preserveWhitespace: 'full' }],
       toDOM: () => ['pre', 0],
     },
+    // Файл или картинка: содержимого в документе нет, рисует FileLayer.
+    file: {
+      group: 'block',
+      atom: true,
+      selectable: true,
+      draggable: false,
+      attrs: { ...attrs, text: { default: '' }, file: { default: null } },
+      toDOM: () => ['div'],
+    },
     text: {},
   },
 })
 
-const { line, task, clip } = schema.nodes
+const { line, task, clip, file } = schema.nodes
 
 function toNode(l: Line): Node {
   const text = l.text ? schema.text(l.text) : null
   const a = { id: l.id, ext: l.ext, conflict: l.conflict, done: l.done, due: l.due, snooze: l.snooze }
   if (l.kind === KIND.task) return task.create(a, text)
   if (l.kind === KIND.clip) return clip.create({ ...a, app: l.app }, text)
+  if (l.file) return file.create({ ...a, text: l.text, file: l.file })
   return line.create({ ...a, kind: l.kind }, text)
 }
 
@@ -63,8 +75,9 @@ export function toDoc(lines: Line[]): Node {
 
 function toLine(n: Node): Line {
   const { id, ext, conflict, done, due, snooze } = n.attrs
-  const kind = n.type === task ? KIND.task : n.type === clip ? KIND.clip : n.attrs.kind
-  return { id, kind, text: n.textContent, done, ext, app: n.attrs.app ?? null, conflict, due, snooze }
+  const kind = n.type === task ? KIND.task : n.type === clip ? KIND.clip : n.type === file ? KIND.file : n.attrs.kind
+  const text = n.type === file ? n.attrs.text : n.textContent
+  return { id, kind, text, done, ext, app: n.attrs.app ?? null, conflict, due, snooze, file: n.attrs.file ?? null }
 }
 
 export function toLines(doc: Node): Line[] {
@@ -90,7 +103,9 @@ const ids = new Plugin({
         return
       }
       const kind = n.type === line ? { kind: KIND.text } : {}
-      tr.setNodeMarkup(pos, null, { ...n.attrs, ...kind, id: newId(), ext: '', conflict: null, due: null, snooze: null })
+      // Файл лежит в `ext`: без него строка осталась бы именем.
+      const ext = n.type === file ? n.attrs.ext : ''
+      tr.setNodeMarkup(pos, null, { ...n.attrs, ...kind, id: newId(), ext, conflict: null, due: null, snooze: null })
     })
     if (!trs.some((t) => t.getMeta('remote'))) {
       const breaks: [number, Node][] = []
@@ -125,7 +140,7 @@ export function suggestion(state: EditorState): (Found & { pos: number }) | null
   const { $from, empty } = state.selection
   if (!empty || !$from.depth) return null
   const n = $from.parent
-  if (n.type === clip || n.attrs.due || n.attrs.done || (n.type === line && n.attrs.kind !== KIND.text)) return null
+  if (isBlock(n) || n.attrs.due || n.attrs.done || (n.type === line && n.attrs.kind !== KIND.text)) return null
   const found = findDue(n.textContent)
   return found && { ...found, pos: $from.before() }
 }
@@ -205,7 +220,7 @@ function decorate(state: EditorState, labels: Labels): DecorationSet {
       }
       out.push(Decoration.widget(end, chip, { side: -1, key: `due-${pos}-${text}` }))
     }
-    if (n.type === clip) return
+    if (isBlock(n)) return
     const active = focused && from < end && to > pos
     for (const t of inline(n.textContent)) {
       const at = pos + 1
@@ -243,7 +258,7 @@ function turn(tr: Transaction, pos: number, to: typeof line, extra: object = {})
 
 /** Место после строки с концом выделения; у «выделить всё» — конец заметки. */
 function after({ doc, selection: { $to } }: EditorState): number {
-  return $to.depth ? $to.after() : doc.content.size
+  return $to.depth ? $to.after() : $to.pos
 }
 
 /** Новая пустая строка на месте `pos`, курсор в ней. */
@@ -252,9 +267,17 @@ function openLine(tr: Transaction, pos: number, type: typeof line = line): Trans
   return tr.setSelection(TextSelection.create(tr.doc, pos + 1)).scrollIntoView()
 }
 
+const isBlock = (n: Node) => n.type === clip || n.type === file
+
+/** Выбранный файл или картинка. */
+export function pickedFile(state: EditorState): Node | null {
+  const s = state.selection
+  return s instanceof NodeSelection && s.node.type === file ? s.node : null
+}
+
 /** Под последним блоком нет строки, куда встать курсору: завести её. */
 export const lineBelow: Command = (state, dispatch) => {
-  if (state.doc.lastChild!.type !== clip) return false
+  if (!isBlock(state.doc.lastChild!)) return false
   dispatch?.(openLine(state.tr, state.doc.content.size))
   return true
 }
@@ -263,7 +286,8 @@ export const lineBelow: Command = (state, dispatch) => {
 const leaveDown =
   (dir: 'down' | 'right'): Command =>
   (state, dispatch, view) => {
-    const { $from, empty } = state.selection
+    const { $from, $to, empty } = state.selection
+    if (pickedFile(state)) return $to.pos === state.doc.content.size && lineBelow(state, dispatch)
     if (!empty || $from.after() !== state.doc.content.size || $from.parent.type !== clip) return false
     const edge = dir === 'down' ? view?.endOfTextblock('down') : $from.parentOffset === $from.parent.content.size
     return edge ? lineBelow(state, dispatch) : false
@@ -272,6 +296,10 @@ const leaveDown =
 /** Стрелка вверх из блока в самом начале заметки. */
 const leaveUp: Command = (state, dispatch, view) => {
   const { $from, empty } = state.selection
+  if (pickedFile(state) && $from.pos === 0) {
+    dispatch?.(openLine(state.tr, 0))
+    return true
+  }
   if (!empty || $from.before() !== 0 || $from.parent.type !== clip || !view?.endOfTextblock('up')) return false
   dispatch?.(openLine(state.tr, 0))
   return true
@@ -289,8 +317,16 @@ const keepClip =
     if (!empty || $from.parentOffset !== (dir < 0 ? 0 : n.content.size)) return false
     const edge = dir < 0 ? $from.before() : $from.after()
     const near = dir < 0 ? state.doc.resolve(edge).nodeBefore : state.doc.resolve(edge).nodeAfter
-    if (!near || (n.type !== clip && near.type !== clip)) return false
+    if (!near || (n.type !== clip && !isBlock(near))) return false
     const tr = state.tr
+    if (near.type === file) {
+      // Файл сначала выбирается, удаляет его второе нажатие. Пустая строка
+      // между ними при этом уходит.
+      if (n.content.size === 0 && state.doc.childCount > 1 && n.type !== task) tr.delete($from.before(), $from.after())
+      tr.setSelection(NodeSelection.create(tr.doc, dir < 0 ? edge - near.nodeSize : tr.mapping.map(edge)))
+      dispatch?.(tr.scrollIntoView())
+      return true
+    }
     if (near.content.size === 0) tr.delete(Math.min(edge, edge + dir * near.nodeSize), Math.max(edge, edge + dir * near.nodeSize))
     else {
       tr.setSelection(TextSelection.create(tr.doc, edge + dir))
@@ -333,6 +369,10 @@ const enter: Command = (state, dispatch) => {
     if (!end || !n.textContent.endsWith('\n\n')) return newlineInCode(state, dispatch)
     const tr = state.tr.delete($from.pos - 2, $from.pos)
     dispatch?.(openLine(tr, tr.mapping.map($from.after())))
+    return true
+  }
+  if (pickedFile(state)) {
+    dispatch?.(openLine(state.tr, $to.pos))
     return true
   }
   if (!$from.depth) {
@@ -503,6 +543,12 @@ export function typeBox(state: EditorState, text: string): Transaction | null {
 /** Вставка текста: внутри блока как есть, иначе строками заметки. */
 export function pasteText(state: EditorState, text: string): Transaction {
   const lines = parse(text)
+  if (pickedFile(state)) {
+    // Текст встаёт под файлом, а не вместо него.
+    const at = state.selection.to
+    const tr = state.tr.insert(at, lines.map(toNode))
+    return tr.setSelection(Selection.near(tr.doc.resolve(tr.mapping.map(at)), -1)).scrollIntoView()
+  }
   const { $from, $to } = state.selection
   if ($from.sameParent($to) && $from.parent.type === clip) {
     return state.tr.insertText(text.replace(/\r\n?/g, '\n')).scrollIntoView()
@@ -527,19 +573,19 @@ export function copyText(slice: Slice): string {
   return out.length === 1 && slice.openStart > 0 ? out[0].text : serialize(out)
 }
 
-/** Вставка из буфера после строки с курсором, а пустую строку — вместо неё. */
-export function addClip(state: EditorState, l: Line): Transaction {
+/** Вставка из буфера или файлы после строки с курсором, а пустую строку — вместо неё. */
+export function addClip(state: EditorState, l: Line | Line[]): Transaction {
   const { $to } = state.selection
   const n = $to.parent
   const at = after(state)
   const tr = state.tr
-  const node = toNode(l)
+  const add = Fragment.from([l].flat().map(toNode))
   const from = n.type === line && n.content.size === 0 ? $to.before() : at
-  tr.replaceWith(from, at, node)
+  tr.replaceWith(from, at, add)
   // Под вставкой всегда есть куда писать дальше.
-  const end = from + node.nodeSize
+  const end = from + add.size
   const next = tr.doc.nodeAt(end)
-  if (!next || next.type === clip) return openLine(tr, end)
+  if (!next || isBlock(next)) return openLine(tr, end)
   return tr.setSelection(TextSelection.create(tr.doc, end + 1)).scrollIntoView()
 }
 

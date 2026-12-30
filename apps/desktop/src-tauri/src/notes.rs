@@ -21,6 +21,7 @@ use tauri::{AppHandle, Emitter, Manager, Window};
 
 use crate::AppState;
 use crate::commands::{SourceAppDto, parse_id, png_url};
+use crate::note_files::{self, AskDto, FileDto, Source};
 
 /// Метка окна в `tauri.conf.json`; окно заметки — `note-<id>`.
 const WINDOW: &str = "note";
@@ -62,6 +63,9 @@ pub struct LineDto {
     /// До какого момента отложено напоминание, мс Unix.
     #[serde(default)]
     snooze: Option<i64>,
+    /// Файл строки. Назад не читается: он в `ext`.
+    #[serde(default, skip_deserializing)]
+    file: Option<FileDto>,
 }
 
 /// Срок пункта в интерфейсе.
@@ -109,6 +113,8 @@ pub struct NoteRowDto {
     due: Option<DueDto>,
     /// Папка; пусто — без папки.
     folder: String,
+    /// Сколько в заметке файлов и картинок.
+    files: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -131,7 +137,10 @@ pub struct NoteListDto {
 /// Вставка из буфера для редактора.
 #[derive(Debug, Clone, Serialize)]
 pub struct ClipDto {
-    line: LineDto,
+    /// `None` — последней скопировали не текст, а файл или картинку: их
+    /// вкладывает `note_attach` из записи `entry`.
+    line: Option<LineDto>,
+    entry: String,
     /// Запись помечена «только здесь», а заметка уйдёт в группу.
     local_only: bool,
 }
@@ -170,7 +179,7 @@ fn device_label(names: &HashMap<DeviceId, String>, id: &DeviceId) -> String {
         .unwrap_or_else(|| tr("Другое устройство").into())
 }
 
-fn line_dto(l: &Line, names: &HashMap<DeviceId, String>) -> LineDto {
+pub(crate) fn line_dto(l: &Line, names: &HashMap<DeviceId, String>) -> LineDto {
     let app: Option<SourceApp> = l.ext_get(line_ext::SOURCE_APP);
     let by: Option<DeviceId> = l.ext_get(line_ext::CONFLICT);
     LineDto {
@@ -193,6 +202,7 @@ fn line_dto(l: &Line, names: &HashMap<DeviceId, String>) -> LineDto {
             .ext_get::<Snooze>(line_ext::SNOOZE)
             .filter(|s| Some(s.due) == l.ext_get::<Due>(line_ext::DUE).map(|d| d.minutes))
             .map(|s| s.until),
+        file: l.file().as_ref().map(FileDto::from),
     }
 }
 
@@ -334,6 +344,7 @@ fn row(v: &View, me: DeviceId, names: &HashMap<DeviceId, String>) -> NoteRowDto 
             .min_by_key(|d| d.minutes)
             .and_then(|d| DueDto::of(&d)),
         folder: v.folder.clone(),
+        files: v.note.files().count(),
     }
 }
 
@@ -456,7 +467,7 @@ fn clip_line(e: &clipwire_agent::history::Entry) -> CmdResult<Line> {
     let text = match &e.content {
         Content::Text(t) => t,
         Content::Rich { text, .. } => text,
-        _ => return Err(tr("В заметку пока можно добавить только текст").into()),
+        _ => return Err(tr("Эту запись в заметку не добавить").into()),
     };
     let text = text.replace("\r\n", "\n");
     let mut l =
@@ -467,7 +478,7 @@ fn clip_line(e: &clipwire_agent::history::Entry) -> CmdResult<Line> {
     Ok(l)
 }
 
-fn entry(state: &AppState, id: &str) -> CmdResult<clipwire_agent::history::Entry> {
+pub(crate) fn entry(state: &AppState, id: &str) -> CmdResult<clipwire_agent::history::Entry> {
     let id = parse_id(id)?;
     let h = state.history.lock().unwrap_or_else(|e| e.into_inner());
     h.get(id)
@@ -476,52 +487,62 @@ fn entry(state: &AppState, id: &str) -> CmdResult<clipwire_agent::history::Entry
 
 /// Вставка в конец заметки. Под ней остаётся пустая строка, как после кнопки
 /// «Из буфера»: иначе писать дальше некуда.
-fn with_entry(mut lines: Vec<Line>, clip: Line) -> anyhow::Result<Vec<Line>> {
+fn with_entry(mut lines: Vec<Line>, add: Vec<Line>) -> anyhow::Result<Vec<Line>> {
     let blank = |l: &Line| l.kind == kind::TEXT && l.text.is_empty();
-    if lines.last().is_some_and(blank) {
-        lines.insert(lines.len() - 1, clip);
-    } else {
-        lines.push(clip);
-        lines.push(Line::new(kind::TEXT, "")?);
-    }
+    let last = match lines.pop_if(|l| blank(l)) {
+        Some(l) => l,
+        None => Line::new(kind::TEXT, "")?,
+    };
+    lines.extend(add);
+    lines.push(last);
     Ok(lines)
 }
 
 /// Добавить запись истории в конец заметки (`note: None` — в новую).
-/// `Ok(false)` — запись помечена «только здесь», а человек об этом ещё не
-/// знает (`confirmed`): заметка ушла бы в группу.
-#[tauri::command(async)]
-pub fn note_add_entry(
+/// В ответе — вопрос, на который надо сперва ответить (`confirmed`): запись
+/// помечена «только здесь», а заметка уйдёт в группу, или файл больше предела.
+#[tauri::command]
+pub async fn note_add_entry(
     app: AppHandle,
     note: Option<String>,
     entry_id: String,
     confirmed: bool,
-) -> CmdResult<bool> {
+) -> CmdResult<Option<AskDto>> {
     let state = app.state::<AppState>();
     let e = entry(&state, &entry_id)?;
-    let mut line = clip_line(&e)?;
-    if is_local_only(&e.ext) && !confirmed {
-        return Ok(false);
-    }
+    let mut add = if matches!(e.content, Content::Files(_) | Content::Image { .. }) {
+        match note_files::attach(&app, Source::Entry { id: entry_id }, confirmed).await? {
+            Ok(lines) => lines,
+            Err(ask) => return Ok(Some(ask)),
+        }
+    } else {
+        let line = clip_line(&e)?;
+        if is_local_only(&e.ext) && !confirmed {
+            return Ok(Some(AskDto::local()));
+        }
+        vec![line]
+    };
     match note {
         None => state
             .notes
-            .create(with_entry(vec![], line).map_err(save_error)?),
+            .create(with_entry(vec![], add).map_err(save_error)?),
         Some(id) => {
             let id = note_id(&id)?;
             let cur = state.notes.get(&id).ok_or(tr("Этой заметки уже нет"))?;
             let lines = cur.note.lines.clone();
-            drop_icon(&mut line, &icon_owners(&lines));
-            let lines = with_entry(lines, line).map_err(save_error)?;
+            for l in &mut add {
+                drop_icon(l, &icon_owners(&lines));
+            }
+            let lines = with_entry(lines, add).map_err(save_error)?;
             state.notes.save(&id, &cur.note.lines, lines)
         }
     }
     .map_err(save_error)?;
     changed(&app);
-    Ok(true)
+    Ok(None)
 }
 
-/// Последний скопированный текст — для кнопки «Из буфера». `have` — программы,
+/// Последнее скопированное — для кнопки «Из буфера». `have` — программы,
 /// значок которых в заметке уже есть.
 #[tauri::command(async)]
 pub fn note_clip(app: AppHandle, have: Vec<String>) -> CmdResult<ClipDto> {
@@ -529,21 +550,32 @@ pub fn note_clip(app: AppHandle, have: Vec<String>) -> CmdResult<ClipDto> {
     let state = app.state::<AppState>();
     let e = {
         let h = state.history.lock().unwrap_or_else(|e| e.into_inner());
-        h.ids_where(1, |c| matches!(c.kind, CardKind::Text | CardKind::Rich))
-            .first()
-            .and_then(|id| h.get(*id))
+        let fits = |k: &CardKind| {
+            use CardKind::*;
+            matches!(k, Text | Rich | Image | Files)
+        };
+        (h.ids_where(1, |c| fits(&c.kind)).first()).and_then(|id| h.get(*id))
     }
-    .ok_or(tr("В истории ещё нет скопированного текста"))?;
+    .ok_or(tr("В истории ещё ничего нет"))?;
+    let (id, local_only) = (e.id.0.to_string(), is_local_only(&e.ext));
+    if matches!(e.content, Content::Files(_) | Content::Image { .. }) {
+        return Ok(ClipDto {
+            line: None,
+            entry: id,
+            local_only,
+        });
+    }
     let mut l = clip_line(&e)?;
     let shown = line_dto(&l, &HashMap::new());
     drop_icon(&mut l, &have);
     Ok(ClipDto {
         // Показать значок надо и там, где он не хранится.
-        line: LineDto {
+        line: Some(LineDto {
             app: shown.app,
             ..line_dto(&l, &HashMap::new())
-        },
-        local_only: is_local_only(&e.ext),
+        }),
+        entry: id,
+        local_only,
     })
 }
 
@@ -930,9 +962,9 @@ mod tests {
     fn added_entry_leaves_room_to_write() {
         let kinds = |l: &[Line]| l.iter().map(|l| l.kind).collect::<Vec<_>>();
         let clip = || line(kind::CLIP, "ls", false);
-        let one = with_entry(vec![], clip()).unwrap();
+        let one = with_entry(vec![], vec![clip()]).unwrap();
         assert_eq!(kinds(&one), [kind::CLIP, kind::TEXT]);
-        let two = with_entry(one, clip()).unwrap();
+        let two = with_entry(one, vec![clip()]).unwrap();
         assert_eq!(kinds(&two), [kind::CLIP, kind::CLIP, kind::TEXT]);
     }
 

@@ -128,6 +128,9 @@ const en: Record<string, string> = {
   'Удалить устройство и сменить ключ группы?': 'Remove the device and rotate the group key?',
   'Сменить ключ группы?': 'Rotate the group key?',
   'Меняю ключ…': 'Rotating the key…',
+  'Всё равно сменить': 'Rotate anyway',
+  'Не скачались файлы из заметок: {names}. После смены ключа они останутся только на устройствах, где уже есть.':
+    'Some files from your notes could not be downloaded: {names}. After the key changes they will stay only on devices that already have them.',
   'Удалить устройство': 'Remove device',
   'Сменить ключ': 'Rotate key',
   'Новый ключ получат все устройства группы, а старый код приглашения перестанет работать. Пригодится, если код приглашения попал не туда.':

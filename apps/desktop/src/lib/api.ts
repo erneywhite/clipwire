@@ -1,6 +1,7 @@
 // Типизированные обёртки над командами Rust.
 import { invoke } from '@tauri-apps/api/core'
 import type { Due } from '../notes/due'
+import type { AttachAsk, FileSource, FilesMode, FileState } from '../notes/files'
 import type { Line } from '../notes/lines'
 import type { Note } from '../notes/sync'
 
@@ -676,6 +677,8 @@ export interface NoteRow {
   due: Due | null
   /** Пусто — без папки. */
   folder: string
+  /** Сколько файлов и картинок. */
+  files: number
 }
 
 export const api = {  settings: () => invoke<Settings>('get_settings'),
@@ -731,13 +734,31 @@ export const api = {  settings: () => invoke<Settings>('get_settings'),
   /** Напоминания по умолчанию системные (Wayland, где место окна не выбрать). */
   remindersSystemDefault: () => invoke<boolean>('reminders_system_default'),
   noteDelete: (id: string) => invoke<void>('note_delete', { id }),
-  /** Запись истории в заметку (null — в новую); false — запись «только здесь», нужно согласие. */
+  /** Запись истории в заметку (null — в новую); в ответе — вопрос, без ответа на который не добавить. */
   noteAddEntry: (note: string | null, entryId: string, confirmed: boolean) =>
-    invoke<boolean>('note_add_entry', { note, entryId, confirmed }),
-  /** Последний скопированный текст строкой заметки. */
+    invoke<AttachAsk | null>('note_add_entry', { note, entryId, confirmed }),
+  /** Последнее скопированное: текст — строкой заметки, файл или картинку — id записи для `noteAttach`. */
   /** `have` — программы, значок которых в заметке уже есть. */
-  noteClip: (have: string[]) => invoke<{ line: Line; local_only: boolean }>('note_clip', { have }),
+  noteClip: (have: string[]) => invoke<{ line: Line | null; entry: string; local_only: boolean }>('note_clip', { have }),
   noteCopy: (text: string) => invoke<void>('note_copy', { text }),
+  noteAttach: (source: FileSource, confirmed: boolean) =>
+    invoke<{ lines: Line[]; ask: AttachAsk | null }>('note_attach', { source, confirmed }),
+  /** Системное окно выбора; пусто — передумали. */
+  notePickFiles: () => invoke<string[]>('note_pick_files'),
+  noteFilesState: (blobs: string[]) =>
+    invoke<{ mode: FilesMode; files: (FileState & { blob: string })[] }>('note_files_state', { blobs }),
+  /** Скачать все файлы заметок перед сменой ключа группы; в ответе — имена того, что не скачалось. */
+  noteFilesFetch: () => invoke<string[]>('note_files_fetch'),
+  noteFileGet: (blob: string) => invoke<void>('note_file_get', { blob }),
+  noteFileRetry: (blob: string) => invoke<void>('note_file_retry', { blob }),
+  /** Миниатюра (data URL); null — картинки здесь ещё нет. */
+  noteFileThumb: (blob: string) => invoke<string | null>('note_file_thumb', { blob }),
+  noteFileImage: (blob: string) => invoke<string>('note_file_image', { blob }),
+  noteFileOpen: (blob: string) => invoke<void>('note_file_open', { blob }),
+  noteFileReveal: (blob: string) => invoke<void>('note_file_reveal', { blob }),
+  noteFileCopy: (blob: string) => invoke<void>('note_file_copy', { blob }),
+  /** «Сохранить как…»; false — передумали. */
+  noteFileSave: (blob: string) => invoke<boolean>('note_file_save', { blob }),
   noteDetach: (id: string) => invoke<void>('note_detach', { id }),
   noteOpen: (id: string) => invoke<void>('note_open', { id }),
   /** Окно подписалось на `popup://opened`; в ответе — показ, который оно пропустило. */

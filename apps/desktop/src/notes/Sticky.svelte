@@ -93,7 +93,7 @@
   </header>
   <section>
     {#if note}
-      <NoteEditor bind:this={editor} {note} compact onclip={copy} ongone={() => win.close()} />
+      <NoteEditor bind:this={editor} {note} compact onclip={copy} onsay={say} ongone={() => win.close()} />
     {/if}
   </section>
 </main>
