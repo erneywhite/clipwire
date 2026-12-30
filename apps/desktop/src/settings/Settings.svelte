@@ -1629,7 +1629,10 @@
     color: var(--c-muted);
     margin: 0;
   }
-  .hint.advice {
+  /* Пояснение к строке выше: без черты между ними. */
+  .card > .hint.advice {
+    border-top: 0;
+    margin-top: -4px;
     padding-bottom: 11px;
   }
   .hint.outside {
