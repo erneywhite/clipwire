@@ -62,7 +62,7 @@ export const showDownloads = (d: Downloads | null): d is Downloads =>
   d !== null && Math.min(d.windows, d.macos, d.linux) >= DOWNLOADS_MIN;
 
 const semver = (v: string) => v.split('.').map(Number);
-const newer = (a: string, b: string) => {
+export const newer = (a: string, b: string) => {
   const [x, y] = [semver(a), semver(b)];
   for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i];
   return false;

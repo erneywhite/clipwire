@@ -1,6 +1,7 @@
 ---
 import Base from '../layouts/Base.astro';
 import PasteWindow from './PasteWindow.astro';
+import NoteDoc from './NoteDoc.astro';
 import Logo from './Logo.astro';
 import { strings, type Lang } from '../i18n/strings';
 import { svg, glyph } from '../lib/icons';
@@ -21,6 +22,8 @@ const dlWord = (n: number) => t.download.countForms[pr.select(n)] ?? t.download.
 const dlOf = (os: string) => stats.downloads?.[os as OsKey] ?? 0;
 const starsOn = showStars(stats.stars);
 const dlOn = showDownloads(stats.downloads);
+
+const noteCount = (n: number, m: number) => t.notes.count.replace('{n}', String(n)).replace('{m}', String(m));
 
 // Документ на work-pc: |…| — выделенный фрагмент.
 const docHtml = (doc: string) =>
@@ -67,7 +70,7 @@ const jsonLd = JSON.stringify({
       screenshot: Astro.site ? new URL('/img/preview.png', Astro.site).href : undefined,
       inLanguage: ['en', 'ru'],
       author: { '@type': 'Person', name: 'Erney White', url: 'https://github.com/erneywhite' },
-      featureList: t.how.steps.map((s) => s.title).concat(t.security.title, t.ai.title, t.local.title),
+      featureList: t.how.steps.map((s) => s.title).concat(t.notes.title, t.notes.due.title, t.security.title, t.ai.title, t.local.title),
     },
     {
       '@type': 'WebSite',
@@ -392,6 +395,117 @@ const sceneData = JSON.stringify({
       </div>
     </section>
 
+    <!-- ── Заметки ── -->
+    <section class="sec notes" id="notes">
+      <div class="sec-head">
+        <h2 class="sec-h">{t.notes.title}</h2>
+        <p class="sec-lead">{t.notes.lead}</p>
+      </div>
+      {/* В разметке лежит готовый кадр: таким его видят без JS и при «меньше движения». */}
+      <div class="notes-stage" data-notes role="img" aria-label={t.notes.sceneLabel}>
+        <div class="dev notes-dev">
+          <span class="dev-label"><i class="dot" />{t.notes.devA}</span>
+          <div class="pw notes-pw">
+            <div class="pw-search"><Fragment set:html={svg('search')} /><span>{t.notes.search}</span></div>
+            <div class="pw-tabs">
+              <span>{t.paste.history}</span>
+              <span>{t.paste.pinned}</span>
+              <span class="on">{t.notes.tab}</span>
+              <span class="notes-add"><Fragment set:html={svg('plus')} />{t.notes.add}</span>
+            </div>
+            <div class="notes-body">
+              <ul class="pw-list">
+                {t.notes.list.map((n, i) => (
+                  <li class:list={['pw-row', { sel: i === 0 }]}>
+                    <span class="pw-glyph" set:html={svg('note')} />
+                    <span class="pw-body">
+                      <b class="nl-title">{n.title}</b>
+                      <span class="nl-ex">{n.excerpt}</span>
+                      <span class="pw-meta">
+                        {i === 0 && <><span data-note-count data-tpl={t.notes.count}>{noteCount(2, 3)}</span> · </>}{n.meta}
+                      </span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              <div class="note-ed">
+                <div class="note-bar">
+                  <Fragment set:html={svg('bold', 'ic bold-ic') + svg('code') + svg('link')} />
+                  <span><Fragment set:html={svg('task')} />{t.notes.btnTask}</span>
+                  <span><Fragment set:html={svg('clock')} />{t.notes.btnRemind}</span>
+                </div>
+                <NoteDoc t={t} side="a" />
+                <div class="note-foot">
+                  <span class="note-status" data-note-status data-busy={t.notes.saving} data-ok={t.notes.status}>{t.notes.status}</span>
+                  <div class="note-acts">
+                    <span class="cbtn">{t.notes.btnClip}</span>
+                    <span class="cbtn note-ic" set:html={svg('detach')} />
+                    <span class="cbtn note-ic danger" set:html={svg('trash')} />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <span class="crypt-line notes-line" data-notes-line><i /></span>
+        <div class="dev notes-dev">
+          <span class="dev-label"><i class="dot" />{t.notes.devB}</span>
+          <div class="sticky">
+            <span class="sticky-bar"><i class="note-bar" set:html={['bold', 'code', 'link', 'task', 'clock'].map((n) => svg(n, n === 'bold' ? 'ic bold-ic' : 'ic')).join('')} /><Fragment set:html={svg('attach')} /><Fragment set:html={svg('x')} /></span>
+            <NoteDoc t={t} side="b" />
+          </div>
+        </div>
+      </div>
+      <ul class="facts notes-facts">
+        {t.notes.facts.map((f) => <li>{f}</li>)}
+      </ul>
+      <div class="local-grid due-grid">
+        <div class="due-stage" data-due role="img" aria-label={t.notes.due.sceneLabel}>
+          <div class="dev notes-dev">
+            <span class="dev-label"><i class="dot" />{t.notes.due.devNote}</span>
+            <div class="sticky">
+              <span class="sticky-bar"><Fragment set:html={svg('attach')} /><Fragment set:html={svg('x')} /></span>
+              <div class="note-doc">
+                <b class="note-h">{t.notes.due.note}</b>
+                <div class="task">
+                  <i class="box" />
+                  <span class="task-t">{t.notes.due.repeating}</span>
+                  <span class="due">↻ {t.notes.due.repeatDue}</span>
+                </div>
+                <div class="task" data-due-task>
+                  <i class="box" />
+                  <span class="task-t"><span data-due-what>{t.notes.due.what}</span> <span class="due-word" data-due-word>{t.notes.due.words}</span></span>
+                  <span class="due" data-due-at data-set={t.notes.due.set} data-now={t.notes.due.now} hidden>{t.notes.due.set}</span>
+                </div>
+                <span class="due-hint" data-due-hint>{t.notes.due.hint} <kbd data-due-tab>Tab</kbd></span>
+              </div>
+            </div>
+          </div>
+          <div class="dev notes-dev due-win" data-due-win>
+            <span class="dev-label"><i class="dot" />{t.notes.due.devTime}</span>
+            <div class="sticky">
+              <div class="due-top"><span class="due">{t.notes.due.now}</span><Fragment set:html={svg('x')} /></div>
+              <b class="due-what">{t.notes.due.what}</b>
+              <span class="due-from">{t.notes.due.note}</span>
+              <div class="note-acts">
+                <span class="cbtn primary" data-due-done>{t.notes.due.done}</span>
+                <span class="cbtn">{t.notes.due.snooze}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div>
+          <h3 class="due-h">{t.notes.due.title}</h3>
+          <p class="sec-lead">{t.notes.due.lead}</p>
+          <ul class="facts">
+            {t.notes.due.facts.map((f) => <li>{f}</li>)}
+          </ul>
+        </div>
+      </div>
+      <p class="ai-limit notes-limit">{t.notes.limit}</p>
+      <a class="link-arrow" href={t.notes.guideHref}>{t.notes.guide}<Fragment set:html={svg('arrow')} /></a>
+    </section>
+
     <!-- ── Шифрование ── -->
     <section class="sec security" id="security">
       <div class="sec-head">
@@ -470,6 +584,7 @@ const sceneData = JSON.stringify({
               <div class="pw-tabs">
                 <span class="on">{t.paste.history}</span>
                 <span>{t.paste.pinned}</span>
+                <span>{t.notes.tab}</span>
               </div>
               <ul class="pw-list ai-list" data-ai-list>
                 {t.ai.rows.map((r) => (

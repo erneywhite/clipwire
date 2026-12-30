@@ -23,6 +23,7 @@ const en = {
     items: [
       ['top', 'Start'],
       ['how', 'How it works'],
+      ['notes', 'Notes'],
       ['security', 'Encryption'],
       ['ai', 'AI tools'],
       ['exclusions', 'Exclusions'],
@@ -100,7 +101,7 @@ const en = {
 
   how: {
     title: 'What travels over the wire',
-    lead: 'Whatever you copy shows up on your other devices a moment later, in a history you can search.',
+    lead: 'Whatever you copy shows up on your other devices a moment later, in a history you can search. Notes take the same route.',
     steps: [
       {
         key: 'rich',
@@ -166,6 +167,70 @@ const en = {
       badUrl: 'https://accounts.example.com/reset?token=8f2c…',
       badNote: 'looks single-use, not fetched',
     },
+  },
+
+  notes: {
+    title: 'Notes on all your computers',
+    lead: 'The third tab of the paste window: a list on the left, an editor on the right. A note started on one computer opens on the others in the group. Notes also work offline and without a group.',
+    tab: 'Notes',
+    search: 'Search notes',
+    add: 'New',
+    sceneLabel:
+      'Animation: a task typed into a note on work-pc appears in the same note on macbook, and a task checked on macbook gets checked on work-pc.',
+    devA: 'work-pc · paste window',
+    devB: 'macbook · detached note',
+    list: [
+      { title: 'Server move', excerpt: 'Back up the database', meta: 'This device · now' },
+      { title: 'Weekend trip', excerpt: 'Tent, sleeping bags, stove', meta: 'macbook · 3 h' },
+      { title: 'Questions for Thursday', excerpt: 'Who books the room?', meta: 'This device · yesterday' },
+    ],
+    /** {n} — сколько пунктов отмечено, {m} — сколько всего. */
+    count: '{n} of {m}',
+    done: 'Back up the database',
+    check: ['Check it with ', 'tar -tzf', ''],
+    clip: 'docker compose pull && docker compose up -d',
+    clipFrom: 'Terminal',
+    typed: 'Tell the team it is done',
+    saving: 'saving',
+    status: 'saved · on the server',
+    btnTask: 'Task',
+    btnRemind: 'Remind',
+    btnClip: 'From clipboard',
+    facts: [
+      'Ctrl+N opens a new note. A system-wide shortcut for any program is set under Keys.',
+      'Type [] and a space to get a task with a checkbox. Bold text, code and links have buttons above the note, and Markdown works too.',
+      '“Add to note” in an entry’s menu puts copied text into a note. From there it can be pasted back into the previous window.',
+      'A detached note stays in its own window on top of the others and is still there after a restart.',
+      'If two devices changed a note while offline, the edits are merged line by line. When both changed the same line, both versions stay.',
+      'Notes are encrypted with the group key. The server sees only how many there are, their size and when they change. AI tools cannot see notes.',
+    ],
+    limit: 'Notes hold text only, no images or files yet. Syncing them needs server 0.13.0 or newer; with an older one they stay on the device.',
+    due: {
+      title: 'Dates and reminders',
+      lead: 'Write the date in words right in the task: “tomorrow at 6pm”, “in 2 hours”, “every monday at 9”. Clipwire underlines the phrase and shows the exact date, and Tab sets it.',
+      sceneLabel:
+        'Animation: a task is typed with the words “tomorrow at 6pm”, Tab turns them into a date, and when the time comes a reminder window appears and Done checks the task.',
+      devNote: 'work-pc · note',
+      devTime: 'work-pc · when the time comes',
+      note: 'This week',
+      repeating: 'Water the plants',
+      repeatDue: 'Fri 10:00',
+      what: 'Call the plumber',
+      words: 'tomorrow at 6pm',
+      hint: 'Wednesday 30 December, 18:00',
+      set: 'tomorrow 18:00',
+      now: 'today 18:00',
+      done: 'Done',
+      snooze: 'Snooze',
+      facts: [
+        'The reminder window appears in the corner of the screen, does not take the keyboard focus and stays until you answer.',
+        'Snooze puts it off for 10 minutes, an hour or until tomorrow. Done moves a repeating task to its next date.',
+        'An answer on one device closes the window on the others once they are online.',
+        'You can switch to system notifications instead. Clipwire has to be running to remind; reminders missed meanwhile appear at the next start.',
+      ],
+    },
+    guide: 'More about notes',
+    guideHref: 'https://github.com/erneywhite/clipwire#notes',
   },
 
   security: {
@@ -377,7 +442,15 @@ const en = {
       },
       {
         q: 'What can it sync?',
-        a: 'Plain and formatted text (HTML and RTF), images, files and folders. Files up to 100 MB are uploaded right away by default, larger ones are pulled from the source computer when you paste. Files can be stored on the server disk, in S3-compatible storage or on SFTP.',
+        a: 'Plain and formatted text (HTML and RTF), images, files and folders, and also notes. Files up to 100 MB are uploaded right away by default, larger ones are pulled from the source computer when you paste. Files can be stored on the server disk, in S3-compatible storage or on SFTP.',
+      },
+      {
+        q: 'Does Clipwire have notes?',
+        a: 'Yes, since version 0.13.0. Notes live in the third tab of the paste window: text, tasks with checkboxes, light Markdown and copied text. They are the same on every device in the group, are encrypted with the group key and also work offline and without a server. Syncing needs server 0.13.0 or newer. There are no images or files in notes yet, and AI tools cannot see them.',
+      },
+      {
+        q: 'Can Clipwire remind me about a task?',
+        a: 'Yes. Give a task in a note a date, for example by writing “tomorrow at 6pm” in it, and a small window appears in the corner of the screen when the time comes. You can check the task there or snooze it. Tasks can repeat every day, week, month or year. System notifications can be used instead of the window. Clipwire has to be running to remind; reminders missed meanwhile appear at the next start.',
       },
       {
         q: 'Can AI assistants use my clipboard history?',
@@ -417,6 +490,7 @@ const ru: Strings = {
     items: [
       ['top', 'Начало'],
       ['how', 'Как работает'],
+      ['notes', 'Заметки'],
       ['security', 'Шифрование'],
       ['ai', 'ИИ-инструменты'],
       ['exclusions', 'Исключения'],
@@ -494,7 +568,7 @@ const ru: Strings = {
 
   how: {
     title: 'Что едет по проводу',
-    lead: 'Всё скопированное через мгновение появляется на остальных устройствах, в истории с поиском.',
+    lead: 'Всё скопированное через мгновение появляется на остальных устройствах, в истории с поиском. Заметки идут тем же путём.',
     steps: [
       {
         key: 'rich',
@@ -559,6 +633,69 @@ const ru: Strings = {
       badUrl: 'https://accounts.example.com/reset?token=8f2c…',
       badNote: 'похоже на одноразовую, не загружается',
     },
+  },
+
+  notes: {
+    title: 'Заметки на всех твоих компьютерах',
+    lead: 'Третья вкладка окна вставки: слева список, справа редактор. Заметка, начатая на одном компьютере, открывается и на остальных в группе. Без связи и без группы заметки тоже работают.',
+    tab: 'Заметки',
+    search: 'Найти в заметках',
+    add: 'Новая',
+    sceneLabel:
+      'Анимация: пункт, набранный в заметке на work-pc, появляется в той же заметке на macbook, а пункт, отмеченный на macbook, отмечается и на work-pc.',
+    devA: 'work-pc · окно вставки',
+    devB: 'macbook · откреплённая заметка',
+    list: [
+      { title: 'Переезд сервера', excerpt: 'Снять копию базы', meta: 'Это устройство · сейчас' },
+      { title: 'Поход на выходных', excerpt: 'Палатка, спальники, горелка', meta: 'macbook · 3 ч' },
+      { title: 'Вопросы на четверг', excerpt: 'Кто бронирует переговорную?', meta: 'Это устройство · вчера' },
+    ],
+    count: '{n} из {m}',
+    done: 'Снять копию базы',
+    check: ['Проверить её через ', 'tar -tzf', ''],
+    clip: 'docker compose pull && docker compose up -d',
+    clipFrom: 'Терминал',
+    typed: 'Написать своим, что всё готово',
+    saving: 'сохраняется',
+    status: 'сохранено · есть на сервере',
+    btnTask: 'Пункт',
+    btnRemind: 'Напомнить',
+    btnClip: 'Из буфера',
+    facts: [
+      'Ctrl+N открывает новую заметку. Сочетание, которое сработает из любой программы, назначается в «Клавишах».',
+      'Набери [] и пробел, и получится пункт с галкой. Для жирного текста, кода и ссылок над заметкой есть кнопки, Markdown тоже понимается.',
+      '«В заметку» в меню записи добавляет скопированный текст. Из заметки его можно вставить обратно в прежнее окно.',
+      'Откреплённая заметка висит в своём окне поверх остальных и остаётся там после перезапуска.',
+      'Если заметку поменяли на двух устройствах без связи, правки соединяются построчно. Когда изменена одна и та же строка, остаются оба варианта.',
+      'Заметки зашифрованы ключом группы. Сервер видит их число, размер и время правок, а ИИ-инструменты не видят заметок совсем.',
+    ],
+    limit: 'В заметках пока только текст, без картинок и файлов. Для синхронизации нужен сервер 0.13.0 или новее, со старым заметки остаются на устройстве.',
+    due: {
+      title: 'Даты и напоминания',
+      lead: 'Напиши срок словами прямо в пункте: «завтра в 18», «через 2 часа», «каждый понедельник в 9». Clipwire подчеркнёт эти слова и покажет точную дату, Tab её поставит.',
+      sceneLabel:
+        'Анимация: в пункте набраны слова «завтра в 18», Tab превращает их в дату, в срок появляется окно напоминания, и «Готово» отмечает пункт.',
+      devNote: 'work-pc · заметка',
+      devTime: 'work-pc · когда пришёл срок',
+      note: 'Дела на неделю',
+      repeating: 'Полить цветы',
+      repeatDue: 'пт 10:00',
+      what: 'Позвонить мастеру',
+      words: 'завтра в 18',
+      hint: 'среда, 30 декабря, 18:00',
+      set: 'завтра 18:00',
+      now: 'сегодня 18:00',
+      done: 'Готово',
+      snooze: 'Отложить',
+      facts: [
+        'Окно напоминания появляется в углу экрана, не перехватывает клавиатуру и висит, пока не ответишь.',
+        '«Отложить» откладывает на 10 минут, на час или до завтра. Повторяющийся пункт после «Готово» переходит на следующий раз.',
+        'Ответ на одном устройстве закрывает окно и на остальных, когда они на связи.',
+        'Вместо своего окна можно включить системные уведомления. Чтобы напомнить, Clipwire должен быть запущен. Пропущенное он покажет при следующем запуске.',
+      ],
+    },
+    guide: 'Подробнее о заметках',
+    guideHref: 'https://github.com/erneywhite/clipwire/blob/main/README.ru.md#заметки',
   },
 
   security: {
@@ -769,7 +906,15 @@ const ru: Strings = {
       },
       {
         q: 'Что синхронизируется?',
-        a: 'Обычный текст и текст с оформлением (HTML и RTF), картинки, файлы и папки. Файлы до 100 МБ по умолчанию сразу заливаются в хранилище, крупные приходят с исходного компьютера в момент вставки. Файлы хранятся на диске сервера, в S3-совместимом хранилище или на SFTP.',
+        a: 'Обычный текст и текст с оформлением (HTML и RTF), картинки, файлы и папки, а ещё заметки. Файлы до 100 МБ по умолчанию сразу заливаются в хранилище, крупные приходят с исходного компьютера в момент вставки. Файлы хранятся на диске сервера, в S3-совместимом хранилище или на SFTP.',
+      },
+      {
+        q: 'Есть ли в Clipwire заметки?',
+        a: 'Да, с версии 0.13.0. Они в третьей вкладке окна вставки: текст, пункты с галками, лёгкий Markdown и вставки из буфера. Заметки одинаковы на всех устройствах группы, зашифрованы её ключом и работают без связи и без сервера. Для синхронизации нужен сервер 0.13.0 или новее. Картинок и файлов в заметках пока нет, ИИ-инструменты заметок не видят.',
+      },
+      {
+        q: 'Может ли Clipwire напомнить о деле?',
+        a: 'Да. Поставь пункту заметки дату, например напиши в нём «завтра в 18», и в срок в углу экрана появится небольшое окно. В нём можно отметить пункт или отложить напоминание. Пункт может повторяться каждый день, неделю, месяц или год. Вместо окна можно включить системные уведомления. Чтобы напомнить, Clipwire должен быть запущен, а пропущенное он покажет при следующем запуске.',
       },
       {
         q: 'Могут ли ИИ-ассистенты пользоваться историей буфера?',

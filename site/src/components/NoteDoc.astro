@@ -1,0 +1,29 @@
+---
+// Текст заметки на HTML: повторяет NoteEditor.svelte. Одна и та же заметка стоит
+// в окне вставки (side a) и в откреплённом окне (side b).
+import type { Strings } from '../i18n/strings';
+
+interface Props {
+  t: Strings;
+  side: 'a' | 'b';
+}
+const { t, side } = Astro.props;
+const n = t.notes;
+---
+
+<div class="note-doc" data-note-doc={side}>
+  <b class="note-h">{n.list[0].title}</b>
+  <div class="task done"><i class="box" /><span class="task-t">{n.done}</span></div>
+  <div class="task done" data-note-check>
+    <i class="box" />
+    <span class="task-t">{n.check[0]}<code>{n.check[1]}</code>{n.check[2]}</span>
+  </div>
+  <div class="note-clip">
+    <pre>{n.clip}</pre>
+    <span>{n.clipFrom}</span>
+  </div>
+  <div class="task" data-note-new>
+    <i class="box" />
+    <span class="task-t" data-note-typed>{n.typed}</span>
+  </div>
+</div>

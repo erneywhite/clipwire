@@ -710,6 +710,8 @@ kbd.down {
   color: var(--c-text);
   border-bottom: 2px solid var(--c-wire);
   padding-bottom: 3px;
+  /* Черта не должна приподнимать подпись над соседними. */
+  margin-bottom: -5px;
 }
 .pw-kinds {
   margin-left: auto;
@@ -719,6 +721,12 @@ kbd.down {
 .pw-kinds .ic {
   width: 15px;
   height: 15px;
+}
+/* Три вкладки и значки видов на узком телефоне в строку не входят и распирают окно. */
+@media (max-width: 420px) {
+  .pw-kinds {
+    display: none;
+  }
 }
 .pw-list {
   display: flex;
@@ -1246,6 +1254,281 @@ kbd.down {
   border-radius: 999px;
   padding: 2px 8px;
   white-space: nowrap;
+}
+
+/* ── Заметки ── */
+.notes-stage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(32px, 5vw, 80px) minmax(0, 340px);
+  align-items: center;
+  margin-top: calc(var(--space-7) + 26px);
+}
+.notes-dev {
+  position: relative;
+  min-width: 0;
+}
+.notes-pw {
+  border-radius: var(--radius-xl);
+}
+.notes-add {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--c-text);
+  white-space: nowrap;
+}
+.notes-add .ic {
+  width: 14px;
+  height: 14px;
+}
+.notes-body {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: var(--space-4);
+}
+.nl-title,
+.nl-ex {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.nl-title {
+  font-weight: 500;
+}
+.nl-ex {
+  color: var(--c-muted);
+}
+.note-ed {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--space-5);
+  border-left: 1px solid var(--c-border);
+  padding: var(--space-1) var(--space-2) var(--space-2) var(--space-4);
+}
+.note-doc {
+  font-size: var(--text-s);
+  line-height: 1.45;
+}
+.note-h {
+  display: block;
+  font-size: var(--text-m);
+  font-weight: 500;
+  padding-bottom: var(--space-1);
+}
+.task {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: start;
+  padding: var(--space-1) 0;
+}
+.box {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  border: 1.5px solid var(--c-muted);
+  border-radius: 4px;
+}
+.task.done .box {
+  background: var(--c-wire);
+  border-color: var(--c-wire);
+}
+.task.done .box::after {
+  content: '';
+  width: 8px;
+  height: 4px;
+  border: solid var(--c-on-wire);
+  border-width: 0 0 2px 2px;
+  transform: translateY(-1px) rotate(-45deg);
+}
+.task-t {
+  overflow-wrap: anywhere;
+}
+.task.done .task-t {
+  color: var(--c-muted);
+  text-decoration: line-through;
+}
+.task-t code {
+  font-size: 0.92em;
+  background: var(--c-page);
+  border-radius: 4px;
+  padding: 1px 4px;
+}
+.note-clip {
+  margin: 6px 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-m);
+  background: var(--c-page);
+}
+.note-clip pre {
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.note-clip span,
+.note-status {
+  font: var(--text-xs) var(--font-mono);
+  color: var(--c-muted);
+}
+.note-foot {
+  display: grid;
+  gap: var(--space-2);
+}
+.note-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.note-ic {
+  display: grid;
+  place-items: center;
+  padding: 6px 8px;
+}
+.note-ic .ic {
+  width: 16px;
+  height: 16px;
+}
+.note-acts .cbtn:nth-child(2) {
+  margin-left: auto;
+}
+.notes-line {
+  width: 100%;
+}
+.sticky {
+  background: var(--c-surface);
+  border-radius: var(--radius-xl);
+  padding: var(--space-3) var(--space-4) var(--space-5);
+}
+.sticky-bar {
+  margin-bottom: var(--space-2);
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-3);
+  color: var(--c-muted);
+}
+.note-bar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--c-border-soft);
+  color: var(--c-muted);
+  font-size: 12px;
+}
+.note-bar span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.note-bar .ic {
+  flex: none;
+  width: 15px;
+  height: 15px;
+}
+.note-bar .bold-ic {
+  stroke-width: 2.6;
+}
+.sticky-bar .note-bar {
+  margin-right: auto;
+  padding: 0;
+  border: 0;
+}
+.sticky-bar .ic {
+  width: 16px;
+  height: 16px;
+}
+.facts.notes-facts {
+  margin-top: var(--space-7);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4) clamp(32px, 5vw, 80px);
+}
+.notes-limit {
+  max-width: 44rem;
+}
+
+/* даты и напоминания */
+.due-grid {
+  margin-top: var(--space-8);
+}
+.due-grid + .notes-limit {
+  margin-top: var(--space-7);
+}
+.due-h {
+  font-size: var(--text-xl);
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+}
+.due-stage {
+  display: grid;
+  gap: 50px;
+  padding-top: 26px;
+  min-width: 0;
+}
+/* Напоминание встаёт справа внизу, как в углу экрана. */
+.due-win {
+  justify-self: end;
+  width: min(340px, 100%);
+}
+.due {
+  font: var(--text-xs) / 18px var(--font-mono);
+  color: var(--c-wire);
+  white-space: nowrap;
+}
+.task.done .due {
+  color: var(--c-muted);
+}
+.due-word.on,
+html:not(.js) .due-word {
+  text-decoration: underline;
+  text-decoration-color: var(--c-wire);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.due-hint {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  margin: 2px 0 0 26px;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-s);
+  background: var(--c-page);
+}
+.due-hint kbd {
+  padding: 0 6px;
+}
+.due-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.due-top .ic {
+  width: 16px;
+  height: 16px;
+  color: var(--c-muted);
+}
+.due-what {
+  display: block;
+  margin-top: var(--space-1);
+  font-size: var(--text-l);
+  font-weight: 500;
+  line-height: 1.35;
+}
+.due-from {
+  font-size: var(--text-s);
+  color: var(--c-muted);
+}
+.due-win .note-acts {
+  margin-top: var(--space-4);
 }
 
 /* ── Шифрование ── */
@@ -2371,8 +2654,25 @@ button.log-res[aria-expanded='true'] .log-arrow {
     box-shadow: none;
     max-width: 100%;
   }
-  .points {
+  .points,
+  .facts.notes-facts {
     grid-template-columns: minmax(0, 1fr);
+  }
+  /* Провод между окнами идёт сверху вниз, как в шифровании на телефоне. */
+  .notes-stage {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .notes-stage > .notes-dev:last-child {
+    margin-top: 34px;
+  }
+  .notes-line {
+    width: 3px;
+    height: 36px;
+    justify-self: center;
+  }
+  .notes-line i {
+    transform-origin: center top;
+    transform: scaleY(0);
   }
   .os-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -2426,6 +2726,17 @@ button.log-res[aria-expanded='true'] .log-arrow {
   }
   .ai-list {
     height: auto;
+  }
+  /* Список и редактор рядом на телефоне не помещаются: пункты и галки видны в редакторе, он и остаётся. */
+  .notes-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .notes-body > .pw-list {
+    display: none;
+  }
+  .note-ed {
+    border-left: 0;
+    padding-left: var(--space-2);
   }
   .demo-files {
     grid-template-columns: minmax(0, 1fr);

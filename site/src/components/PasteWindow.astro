@@ -28,6 +28,7 @@ const { t, rows, id, selected = -1, numbered = false, interactive = false } = As
   <div class="pw-tabs" aria-hidden="true">
     <span class="on">{t.paste.history}</span>
     <span>{t.paste.pinned}</span>
+    <span>{t.notes.tab}</span>
     <span class="pw-kinds">
       <Fragment set:html={svg('text')} /><Fragment set:html={svg('link')} /><Fragment set:html={svg('image')} /><Fragment set:html={svg('file')} />
     </span>

@@ -8,7 +8,7 @@ import { ScrambleTextPlugin } from 'gsap/ScrambleTextPlugin';
 import { Flip } from 'gsap/Flip';
 import { SplitText } from 'gsap/SplitText';
 import Lenis from 'lenis';
-import { fetchStats, mergeStats, showStars, showDownloads, type Stats, type OsKey } from '../lib/stats';
+import { fetchStats, mergeStats, newer, showStars, showDownloads, type Stats, type OsKey } from '../lib/stats';
 import 'lenis/dist/lenis.css';
 
 gsap.registerPlugin(ScrollTrigger, MotionPathPlugin, DrawSVGPlugin, ScrambleTextPlugin, Flip, SplitText);
@@ -104,7 +104,8 @@ const pr = new Intl.PluralRules(document.documentElement.lang);
 const extra = data as unknown as { dlForms: Record<string, string>; stats: Stats };
 
 function applyStats(s: Stats) {
-  if (s.latest && s.latest !== data.version) applyVersion(s.latest);
+  // Сразу после выпуска stats.json ещё помнит прошлую версию.
+  if (s.latest && newer(s.latest, data.version)) applyVersion(s.latest);
   const star = document.querySelector<HTMLElement>('[data-stars]');
   if (star && s.stars !== null) {
     star.hidden = !showStars(s.stars);
@@ -686,6 +687,144 @@ function initTry() {
   render();
 }
 
+/** Показать первые n букв. Ненабранный хвост остаётся невидимым: перенос строки виден заранее. */
+function typeInto(el: HTMLElement, full: string, n: number) {
+  const rest = document.createElement('span');
+  rest.style.visibility = 'hidden';
+  rest.textContent = full.slice(n);
+  el.replaceChildren(full.slice(0, n), rest);
+}
+
+// Заметки: набранное на одном компьютере приходит на второй, отмеченное на втором — обратно.
+function notesScene(vertical: boolean, still: boolean) {
+  const root = $('[data-notes]');
+  const line = $('[data-notes-line] i', root);
+  const count = $('[data-note-count]', root);
+  const status = $('[data-note-status]', root);
+  const [a, b] = ['a', 'b'].map((side) => {
+    const doc = $(`[data-note-doc="${side}"]`, root);
+    return { check: $('[data-note-check]', doc), row: $('[data-note-new]', doc), text: $('[data-note-typed]', doc) };
+  });
+  const full = a.text.dataset.full ?? (a.text.dataset.full = a.text.textContent!);
+  const setCount = (n: number, m: number) =>
+    (count.textContent = count.dataset.tpl!.replace('{n}', String(n)).replace('{m}', String(m)));
+  const type = (n: number) => typeInto(a.text, full, n);
+  const reset = () => {
+    [a, b].forEach((s) => s.check.classList.remove('done'));
+    type(0);
+    setCount(1, 2);
+    status.textContent = status.dataset.ok!;
+    gsap.set([a.row, b.row], { autoAlpha: 0, y: 0 });
+  };
+  if (still) {
+    // Готовый кадр из разметки; возвращаем его, если «меньше движения» включили на ходу.
+    [a, b].forEach((s) => s.check.classList.add('done'));
+    a.text.textContent = full;
+    setCount(2, 3);
+    status.textContent = status.dataset.ok!;
+    return;
+  }
+  const scale = vertical ? 'scaleY' : 'scaleX';
+  // Импульс по проводу: заполняет линию от отправителя и уходит к получателю.
+  const pulse = (toB: boolean) => {
+    const [from, to] = vertical ? ['center top', 'center bottom'] : ['left center', 'right center'];
+    return gsap
+      .timeline()
+      .set(line, { transformOrigin: toB ? from : to, [scale]: 0 })
+      .to(line, { [scale]: 1, duration: 0.35, ease: 'power2.in' })
+      .set(line, { transformOrigin: toB ? to : from })
+      .to(line, { [scale]: 0, duration: 0.35, ease: 'power2.out' });
+  };
+
+  reset();
+  gsap.set(line, { scaleX: vertical ? 1 : 0, scaleY: vertical ? 0 : 1 });
+  const tl = gsap.timeline({ repeat: -1, paused: true, onRepeat: reset });
+  tl.to(a.row, { autoAlpha: 1, duration: 0.2 }, 0.8)
+    .call(() => {
+      setCount(1, 3);
+      status.textContent = status.dataset.busy!;
+    })
+    .addLabel('type', '+=0.2');
+  for (let i = 1; i <= full.length; i++) tl.call(() => type(i), undefined, `type+=${(i * 0.055).toFixed(3)}`);
+  tl.call(() => (status.textContent = status.dataset.ok!), undefined, '+=0.4')
+    .add(pulse(true))
+    .fromTo(b.row, { autoAlpha: 0, y: 6 }, { autoAlpha: 1, y: 0, duration: 0.35, ease: 'power2.out' }, '-=0.3')
+    .call(() => b.check.classList.add('done'), undefined, '+=1.4')
+    .add(pulse(false), '+=0.3')
+    .call(
+      () => {
+        a.check.classList.add('done');
+        setCount(2, 3);
+      },
+      undefined,
+      '-=0.3',
+    )
+    .to({}, { duration: 4 });
+  ScrollTrigger.create({
+    trigger: root,
+    start: 'top 85%',
+    end: 'bottom 10%',
+    onToggle: (s) => (s.isActive ? tl.play() : tl.pause()),
+  });
+}
+
+// Даты: слова в пункте становятся сроком, в срок появляется напоминание, «Готово» отмечает пункт.
+function dueScene(still: boolean) {
+  const root = $('[data-due]');
+  const [task, what, word, at, hint, tab, win, done] = ['task', 'what', 'word', 'at', 'hint', 'tab', 'win', 'done'].map((k) =>
+    $(`[data-due-${k}]`, root),
+  );
+  const text = (el: HTMLElement) => el.dataset.full ?? (el.dataset.full = el.textContent!);
+  const [a, b] = [text(what), text(word)];
+  const type = (n: number) => {
+    typeInto(what, a, Math.min(n, a.length));
+    typeInto(word, b, Math.max(0, n - a.length));
+  };
+  const total = a.length + b.length;
+  const reset = (n: number) => {
+    type(n);
+    task.classList.remove('done');
+    tab.classList.remove('down');
+    done.classList.remove('pressed');
+    word.hidden = false;
+    word.classList.toggle('on', n === total);
+    at.hidden = true;
+  };
+  if (still) {
+    // Готовый кадр: слова подчёркнуты, подсказка с датой и окно напоминания на месте.
+    reset(total);
+    return;
+  }
+
+  reset(0);
+  gsap.set([task, hint, win], { autoAlpha: 0 });
+  const tl = gsap.timeline({ repeat: -1, paused: true, defaults: { ease: 'power2.out' }, onRepeat: () => reset(0) });
+  tl.to(task, { autoAlpha: 1, duration: 0.2 }, 0.6).addLabel('type', '+=0.2');
+  for (let i = 1; i <= total; i++) tl.call(() => type(i), undefined, `type+=${(i * 0.055).toFixed(3)}`);
+  tl.call(() => word.classList.add('on'), undefined, '+=0.1')
+    .fromTo(hint, { autoAlpha: 0, y: -4 }, { autoAlpha: 1, y: 0, duration: 0.25 })
+    .call(() => tab.classList.add('down'), undefined, '+=1.6')
+    .to(hint, { autoAlpha: 0, duration: 0.2 }, '+=0.25')
+    .call(() => {
+      word.hidden = true;
+      at.textContent = at.dataset.set!;
+      at.hidden = false;
+    })
+    // Срок пришёл: «завтра» в заметке к этому времени стало «сегодня».
+    .call(() => (at.textContent = at.dataset.now!), undefined, '+=1.8')
+    .fromTo(win, { autoAlpha: 0, y: 8 }, { autoAlpha: 1, y: 0, duration: 0.35 })
+    .call(() => done.classList.add('pressed'), undefined, '+=2')
+    .to(win, { autoAlpha: 0, duration: 0.25 }, '+=0.25')
+    .call(() => task.classList.add('done'), undefined, '<')
+    .to({}, { duration: 2.5 });
+  ScrollTrigger.create({
+    trigger: root,
+    start: 'top 85%',
+    end: 'bottom 10%',
+    onToggle: (s) => (s.isActive ? tl.play() : tl.pause()),
+  });
+}
+
 // ИИ-инструменты: агент спрашивает, человек разрешает, Clipwire отдаёт только разрешённое.
 // Один таймлайн по кругу; работает, пока блок на экране.
 function aiScene(still: boolean) {
@@ -1042,6 +1181,8 @@ mm.add(
       heroStatic();
       laneStatic();
       cryptTimeline(false, true);
+      notesScene(!wide, true);
+      dueScene(true);
       aiScene(true);
       return;
     }
@@ -1067,6 +1208,8 @@ mm.add(
     cryptTimeline(wide, false);
     buildLane();
     localScene();
+    notesScene(!wide, false);
+    dueScene(false);
     aiScene(false);
     gsap.from('[data-code] .cl', {
       autoAlpha: 0,
