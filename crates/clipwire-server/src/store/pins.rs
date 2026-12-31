@@ -20,7 +20,8 @@
 //! если устройство видело текущий `rev` этого закрепа (сравнение с заменой).
 //!
 //! Файлы закреплённых записей (`pin_blobs`) не удаляются по сроку, пока
-//! закреп не снят: см. [`KEPT_BY_PIN`]. У них своя квота: место закрепов
+//! закреп не снят: см. [`KEPT_BY_PIN`]. Файлы заметок лежат в той же таблице
+//! с id заметки вместо `pin_id` (оба случайные, 16 байт) и считаются там же. У них своя квота: место закрепов
 //! группы (`CLIPWIRE_PIN_BYTES`) — это записи закрепов вместе с их файлами
 //! ([`pins_used`]), квота файлов группы (`CLIPWIRE_BLOB_QUOTA`) считает только
 //! незакреплённые файлы, а предел сервера (`CLIPWIRE_BLOB_TOTAL_QUOTA`) — все
@@ -142,7 +143,7 @@ pub(super) fn is_pin_blob(conn: &Connection, group: &GroupId, blob: &BlobId) -> 
 /// закреплены другими закрепами группы (кроме `pin`). Файлы, которых пока нет
 /// (закреп пришёл раньше заливки), места не занимают: их проверит квота при
 /// заливке (`Store::blob_begin`).
-fn own_files_bytes(
+pub(super) fn own_files_bytes(
     conn: &Connection,
     group: &GroupId,
     pin: &PinId,
@@ -166,7 +167,11 @@ fn own_files_bytes(
 }
 
 /// Файлы, которые сейчас держит закреп `pin`.
-fn pin_blob_list(conn: &Connection, group: &GroupId, pin: &PinId) -> Result<Vec<BlobId>> {
+pub(super) fn pin_blob_list(
+    conn: &Connection,
+    group: &GroupId,
+    pin: &PinId,
+) -> Result<Vec<BlobId>> {
     let mut stmt =
         conn.prepare_cached("SELECT blob_id FROM pin_blobs WHERE group_id = ?1 AND pin_id = ?2")?;
     stmt.query_map(params![&group.0[..], &pin.0[..]], |r| {

@@ -48,6 +48,15 @@ pub fn prune_later(app: &AppHandle) {
 
 fn prune_now(app: &AppHandle) {
     let state = app.state::<AppState>();
+    if (state
+        .service
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref())
+    .is_some_and(|s| s.blobs().is_none())
+    {
+        state.notes.sweep_files();
+    }
     let dir = clipwire_agent::blobs::files_dir(&state.paths.dir);
     let virtual_dir = clipwire_agent::clipboard::virtual_dir(&state.paths.dir);
     // Обход всех карточек: вторым соединением, без замка истории.

@@ -8,6 +8,7 @@
   import { check, type Update } from '@tauri-apps/plugin-updater'
   import { openUrl } from '@tauri-apps/plugin-opener'
   import { api, type DeviceInfo, type DevicesIncoming, type GroupDevice, type GroupNotices, type RekeyOffer, type Retention, type Settings, type StatsOverview, type Status, type StorageState, type Theme } from '../lib/api'
+  import { nameList } from '../notes/files'
   import { offerText, rekeyedBy } from '../lib/devices'
   import { applyTheme } from '../lib/theme'
   import * as fmt from '../lib/format'
@@ -369,8 +370,21 @@
     flash(t('Скопировано'))
   }
 
+  // Файлы заметок, которые остались только в группе и не скачались.
+  let leaveLost = $state<string[]>([])
+  let leaving = $state(false)
+
   async function leave() {
-    await api.leaveGroup()
+    leaving = true
+    try {
+      const before = leaveLost
+      leaveLost = await api.noteFilesFetch()
+      if (leaveLost.length && !before.length) return
+      await api.leaveGroup()
+      leaveLost = []
+    } finally {
+      leaving = false
+    }
     confirmLeave = false
     adminKey = false
     invite = ''
@@ -700,7 +714,19 @@
       .catch(() => {})
     return () => unlisten.forEach((p) => p.then((f) => f()))
   })
+  function leaveLabel(first: string): string {
+    if (leaving) return t('Скачиваю файлы заметок…')
+    return leaveLost.length ? t('Всё равно выйти') : first
+  }
 </script>
+
+{#snippet lostNote()}
+  {#if leaveLost.length}
+    <p class="hint warn" role="alert">
+      {t('Не скачались файлы из заметок: {names}. После выхода на этом устройстве их не будет.', { names: nameList(leaveLost) })}
+    </p>
+  {/if}
+{/snippet}
 
 <svelte:window onkeydown={recordKey} />
 
@@ -906,8 +932,9 @@
               {t('Выйдите из группы, чтобы подключиться к другой группе или создать новую.')}
             </p>
             <div class="buttons">
-              <button class="danger" disabled={retrying} onclick={leave}>{t('Выйти из группы')}</button>
+              <button class="danger" disabled={retrying || leaving} onclick={leave}>{leaveLabel(t('Выйти из группы'))}</button>
             </div>
+            {@render lostNote()}
           </div>
         {:else if status.kind === 'awaiting'}
           <div class="card pad" role="alertdialog" aria-labelledby="offer-title">
@@ -936,9 +963,10 @@
               {t('Если вы этого не делали, попробуйте снова. Если устройство и правда удалили, выйдите из группы и подключитесь заново по новому коду приглашения.')}
             </p>
             <div class="buttons">
-              <button class="danger" disabled={retrying} onclick={leave}>{t('Выйти из группы')}</button>
+              <button class="danger" disabled={retrying || leaving} onclick={leave}>{leaveLabel(t('Выйти из группы'))}</button>
               <button disabled={retrying} onclick={retry}>{retrying ? t('Подключаю…') : t('Попробовать снова')}</button>
             </div>
+            {@render lostNote()}
           </div>
         {:else if !configured}
           <p class="lead">
@@ -1100,9 +1128,10 @@
             {#if confirmLeave}
               <div class="confirm">
                 <span>{adminKey ? t('Удалить ключи группы и ключ администратора сервера с этого устройства? Локальная история останется.') : t('Удалить ключи группы с этого устройства? Локальная история останется.')}</span>
-                <button class="danger" onclick={leave}>{t('Отключить')}</button>
-                <button onclick={() => (confirmLeave = false)}>{t('Отмена')}</button>
+                <button class="danger" disabled={leaving} onclick={leave}>{leaveLabel(t('Отключить'))}</button>
+                <button disabled={leaving} onclick={() => ((confirmLeave = false), (leaveLost = []))}>{t('Отмена')}</button>
               </div>
+              {@render lostNote()}
             {:else}
               <button onclick={() => (confirmLeave = true)}>{t('Отключить это устройство от группы')}</button>
             {/if}

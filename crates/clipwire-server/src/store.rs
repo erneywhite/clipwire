@@ -27,7 +27,7 @@ pub use admin::{Create, PENDING_KEEP};
 pub use devices::{RekeyLimits, RekeyOutcome, Rotation};
 pub use groups::DeleteOutcome;
 pub use invites::{INVITE_KEEP, InviteCheck, MAX_ACTIVE_INVITES};
-pub use notes::{NOTE_DELETED_KEEP, NoteOutcome, NoteQuota, NoteWrite};
+pub use notes::{NOTE_DELETED_KEEP, NoteFilesOutcome, NoteOutcome, NoteQuota, NoteWrite};
 pub use pins::{
     BLOB_REF_OVERHEAD as PIN_BLOB_REF_OVERHEAD, PIN_UNPINNED_KEEP, PinOutcome, PinQuota, PinWrite,
     RECORD_OVERHEAD as PIN_RECORD_OVERHEAD,
@@ -839,11 +839,18 @@ impl Store {
         })
     }
 
-    /// Удалить строку файла (отмена отправки). `true`, если она была.
+    /// Удалить строку файла (отмена отправки). `false` — её не было или файл
+    /// залит целиком и его держит закреп либо заметка: отмена отправки одной
+    /// записи не должна отнимать файл у другой.
     pub fn blob_delete(&self, group: &GroupId, blob: &BlobId) -> Result<bool> {
+        use clipwire_core::blob::CHUNK;
         self.write(|conn| {
             Ok(conn.execute(
-                "DELETE FROM blobs WHERE group_id = ?1 AND blob_id = ?2",
+                &format!(
+                    "DELETE FROM blobs WHERE group_id = ?1 AND blob_id = ?2
+                     AND NOT (have >= MAX(1, (size + {CHUNK} - 1) / {CHUNK}) AND {})",
+                    pins::KEPT_BY_PIN
+                ),
                 params![&group.0[..], &blob.0[..]],
             )? > 0)
         })

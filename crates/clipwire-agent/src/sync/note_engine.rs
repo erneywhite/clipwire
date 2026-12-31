@@ -13,11 +13,11 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use clipwire_core::note::NoteError;
 use clipwire_core::proto::io::write_msg;
-use clipwire_core::proto::{ClientMsg, NoteFail, NoteRecord, ServerMsg};
-use clipwire_core::{GroupKey, Note, NoteId};
+use clipwire_core::proto::{ClientMsg, NoteFail, NoteFilesStatus, NoteRecord, ServerMsg};
+use clipwire_core::{BlobId, GroupKey, Note, NoteId};
 
 use super::{Engine, Event};
-use crate::i18n::trf;
+use crate::i18n::{tr, trf};
 use crate::notes::{Incoming, Notes, Page};
 
 /// Сколько ждать тишины перед отправкой правки.
@@ -43,6 +43,10 @@ pub(super) struct NoteSession {
     /// поменяют.
     refused: HashMap<NoteId, Note>,
     rejects: HashMap<NoteId, u32>,
+    /// Сервер хранит файлы заметок (`clipwire/15`).
+    files: bool,
+    /// Отправленные списки файлов (`NoteFiles`), ответа ещё нет или правка устарела.
+    lists: HashMap<NoteId, (u64, Vec<BlobId>)>,
     /// Сообщения сервера, ещё не разобранные: разбор пишет на диск.
     inbox: VecDeque<ServerMsg>,
     out: Vec<ClientMsg>,
@@ -56,6 +60,7 @@ pub(super) fn is_note_msg(m: &ServerMsg) -> bool {
             | ServerMsg::NoteAccepted { .. }
             | ServerMsg::NoteRejected { .. }
             | ServerMsg::NoteFailed { .. }
+            | ServerMsg::NoteFilesDone { .. }
     )
 }
 
@@ -117,8 +122,16 @@ impl Engine {
     }
 
     /// Начало сессии: спросить страницы с курсора.
-    pub(super) fn notes_start(&mut self, supported: bool) {
-        self.ns = NoteSession::default();
+    pub(super) fn notes_start(&mut self, supported: bool, files: bool) {
+        self.ns = NoteSession {
+            files,
+            ..Default::default()
+        };
+        if let Some(n) = &self.notes {
+            let group = self.state.invite.group_key.group_id();
+            n.files.session(group.0, files);
+            n.refresh_folders(crate::history::now_ms());
+        }
         if supported && self.notes.is_some() {
             self.note_pull();
         }
@@ -166,9 +179,13 @@ impl Engine {
     /// Счёт правок начат заново: сессия тоже. Ответы на уже отправленное
     /// придут к заметкам, которых в `busy` нет, и пропустятся.
     fn note_restart(&mut self) {
+        if let Some(n) = &self.notes {
+            n.files.set_settled(false);
+        }
         let inbox = std::mem::take(&mut self.ns.inbox);
         self.ns = NoteSession {
             inbox,
+            files: self.ns.files,
             ..Default::default()
         };
         self.note_pull();
@@ -198,6 +215,7 @@ impl Engine {
                             self.note_pull();
                         } else {
                             self.ns.ready = true;
+                            self.on_notes(|n| n.files.set_settled(true)).await;
                             self.ns.due = Some(Instant::now());
                         }
                     }
@@ -269,6 +287,40 @@ impl Engine {
                 self.note_refused(note_id, sent, &reason);
                 self.note_answered();
             }
+            ServerMsg::NoteFilesDone {
+                note_id,
+                rev,
+                status,
+            } => {
+                if self.ns.lists.get(&note_id).is_none_or(|l| l.0 != rev) {
+                    return;
+                }
+                let blobs = (self.ns.lists.remove(&note_id)).map_or(Vec::new(), |l| l.1);
+                match status {
+                    NoteFilesStatus::Saved { missing } => {
+                        self.on_notes(move |n| n.files.set_listed(note_id, blobs, &missing))
+                            .await;
+                        // Пока ждали ответа, заметку могли поменять ещё раз.
+                        self.note_answered();
+                    }
+                    // Новая правка уже в пути, список уйдёт к ней.
+                    NoteFilesStatus::Stale => {
+                        self.ns.lists.insert(note_id, (rev, blobs));
+                    }
+                    NoteFilesStatus::Failed(why) => {
+                        tracing::warn!(note = ?note_id, "сервер не принял файлы заметки: {why}");
+                        let text = match &why {
+                            NoteFail::NoSpace { .. } => tr("На сервере не хватило места под файлы заметки: они остались только здесь").to_string(),
+                            why => fail_text(why),
+                        };
+                        let why = text.clone();
+                        self.on_notes(move |n| n.files.set_refused(note_id, blobs, why))
+                            .await;
+                        self.emit(Event::NoteFailed(text));
+                        self.notes_changed(true);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -318,6 +370,26 @@ impl Engine {
                 body,
             });
             self.ns.busy.insert(id, note);
+        }
+        if !self.ns.files {
+            return;
+        }
+        let lists = notes.unlisted();
+        let held: Vec<NoteId> = (lists.iter().filter(|l| !l.2.is_empty()))
+            .map(|l| l.0)
+            .collect();
+        self.on_notes(move |n| n.files.listing(&held)).await;
+        for (note_id, rev, blobs) in lists {
+            let l = (rev, blobs);
+            if self.ns.busy.contains_key(&note_id) || self.ns.lists.get(&note_id) == Some(&l) {
+                continue;
+            }
+            self.ns.out.push(ClientMsg::NoteFiles {
+                note_id,
+                rev,
+                blobs: l.1.clone(),
+            });
+            self.ns.lists.insert(note_id, l);
         }
     }
 }

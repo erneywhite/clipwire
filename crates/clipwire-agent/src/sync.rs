@@ -15,7 +15,8 @@ use clipwire_core::p2p::P2P_ALPN;
 use clipwire_core::proto::io::{FrameReader, write_msg};
 use clipwire_core::proto::{
     ALPNS, ClientMsg, DeviceEntry, GroupStats, PinStats, ServerMsg, alpn_version, knows_admin,
-    knows_deletes, knows_notes, knows_pins, knows_server_info, knows_stats, server_outdated,
+    knows_deletes, knows_note_files, knows_notes, knows_pins, knows_server_info, knows_stats,
+    server_outdated,
 };
 use clipwire_core::{Content, DeviceId, Ext, ExtList, GroupId, GroupKey, Item, ItemId, SourceApp};
 use iroh::endpoint::{Connection, presets};
@@ -1140,9 +1141,25 @@ impl Engine {
         self.pin_send(&conn, &key, &mut send).await?;
         let storage = self.blobs.as_ref().map(|b| b.storage().clone());
         let pins = self.pins.clone();
-        self.notes_start(knows_notes(alpn));
+        self.notes_start(knows_notes(alpn), knows_note_files(alpn));
         self.note_send(&key, &mut send, false).await?;
         let notes = self.notes.clone();
+        // Файлы заметок возит своя задача, она живёт не дольше сессии.
+        let mut carrier = tokio::task::JoinSet::new();
+        if knows_note_files(alpn)
+            && let (Some(n), Some(b)) = (&notes, &self.blobs)
+        {
+            let (events, notify) = (self.events.clone(), self.notify.clone());
+            let changed = move || {
+                let _ = events.send(Event::NotesChanged);
+                notify();
+            };
+            carrier.spawn(crate::note_files::run(
+                n.clone(),
+                b.clone(),
+                Arc::new(changed),
+            ));
+        }
 
         loop {
             let repair_at = self.ps.next_repair();
@@ -1695,7 +1712,10 @@ impl Engine {
         if let Some((_, store)) = storage.as_ref().and_then(|s| s.external()) {
             tokio::spawn(async move {
                 let dir = clipwire_core::storage::group_dir(&old);
-                let run = store.delete_dir(&dir);
+                let run = async {
+                    store.delete_dir(&dir).await?;
+                    store.delete_dir(&crate::storage::notes_name(&dir)).await
+                };
                 match tokio::time::timeout(crate::group_config::CLEANUP_TIMEOUT, run).await {
                     Ok(Ok(())) => {
                         tracing::info!("файлы старой группы удалены из внешнего хранилища")

@@ -2036,3 +2036,73 @@ async fn notes_merge_between_devices() -> Result<()> {
     assert!(!matches!(old.next_pin().await, Ok(ServerMsg::Notes { .. })));
     Ok(())
 }
+
+/// Файл заметки: список принимается только к текущей правке, правка из
+/// `clipwire/14` его не снимает, залитый файл отмена не удаляет, а прислать
+/// список по старому протоколу нельзя.
+#[tokio::test]
+async fn note_files_are_held_by_server() -> Result<()> {
+    use clipwire_core::proto::{ALPN_14, ALPN_15, NoteFilesStatus};
+    use clipwire_core::{BlobId, NoteId};
+    let (server, relay) = start_server().await?;
+    let key = GroupKey::generate()?;
+    let mut a = Client::connect_alpn(&server.info, &relay, ALPN_15).await?;
+    a.join(&key).await?;
+    let mut old = Client::connect_alpn(&server.info, &relay, ALPN_14).await?;
+    old.join(&key).await?;
+    let (note_id, blob) = (NoteId::random()?, BlobId::random()?);
+    let set = |base_rev| ClientMsg::NoteSet {
+        note_id,
+        base_rev,
+        live: true,
+        body: vec![1; 50],
+    };
+    let files = |rev| ClientMsg::NoteFiles {
+        note_id,
+        rev,
+        blobs: vec![blob],
+    };
+    let done = |rev, status| ServerMsg::NoteFilesDone {
+        note_id,
+        rev,
+        status,
+    };
+    write_msg(&mut a.send, &set(0)).await?;
+    assert!(matches!(
+        a.next_pin().await?,
+        ServerMsg::NoteAccepted { .. }
+    ));
+    write_msg(&mut a.send, &files(5)).await?;
+    assert_eq!(a.next_pin().await?, done(5, NoteFilesStatus::Stale));
+    write_msg(&mut a.send, &files(1)).await?;
+    assert_eq!(
+        a.next_pin().await?,
+        done(
+            1,
+            NoteFilesStatus::Saved {
+                missing: vec![blob]
+            }
+        )
+    );
+
+    assert!(matches!(old.next_pin().await?, ServerMsg::NoteChanged(_)));
+    write_msg(&mut old.send, &set(1)).await?;
+    assert!(matches!(
+        old.next_pin().await?,
+        ServerMsg::NoteAccepted { rev: 2, .. }
+    ));
+    write_msg(&mut a.send, &ClientMsg::GetPinStats).await?;
+    let stats = loop {
+        if let ServerMsg::PinStats(s) = a.next_pin().await? {
+            break s;
+        }
+    };
+    assert_eq!((stats.pins, stats.bytes), (0, 224));
+
+    write_msg(&mut old.send, &files(2)).await?;
+    assert!(!matches!(
+        old.next_pin().await,
+        Ok(ServerMsg::NoteFilesDone { .. })
+    ));
+    Ok(())
+}

@@ -93,11 +93,15 @@ pub const ALPN_13: &[u8] = b"clipwire/13";
 /// новые добавлены в конец enum.
 pub const ALPN_14: &[u8] = b"clipwire/14";
 
+/// Как [`ALPN_14`], плюс файлы заметок: `NoteFiles` и ответ `NoteFilesDone`.
+/// Варианты `clipwire/14` не меняются, новые добавлены в конец enum.
+pub const ALPN_15: &[u8] = b"clipwire/15";
+
 /// Все ALPN, новейший первым: в этом порядке их предлагает агент и
 /// принимает сервер.
-pub const ALPNS: [&[u8]; 12] = [
-    ALPN_14, ALPN_13, ALPN_12, ALPN_11, ALPN_10, ALPN_9, ALPN_8, ALPN_7, ALPN_6, ALPN_5, ALPN_4,
-    ALPN,
+pub const ALPNS: [&[u8]; 13] = [
+    ALPN_15, ALPN_14, ALPN_13, ALPN_12, ALPN_11, ALPN_10, ALPN_9, ALPN_8, ALPN_7, ALPN_6, ALPN_5,
+    ALPN_4, ALPN,
 ];
 
 /// Номер версии протокола из ALPN (`clipwire/7` → 7), 0 — не наш ALPN.
@@ -165,6 +169,11 @@ pub fn knows_group_admins(alpn: &[u8]) -> bool {
 /// Знает ли соединение с этим ALPN заметки группы.
 pub fn knows_notes(alpn: &[u8]) -> bool {
     alpn_version(alpn) >= 14
+}
+
+/// Знает ли соединение с этим ALPN файлы заметок (`NoteFiles`).
+pub fn knows_note_files(alpn: &[u8]) -> bool {
+    alpn_version(alpn) >= 15
 }
 
 /// Новейший протокол, который знает этот код (первый в [`ALPNS`]).
@@ -422,6 +431,31 @@ pub enum ClientMsg {
     NotesSince { rev: u64 },
     /// Сколько у группы заметок на сервере — ответ `NoteStats`.
     GetNoteStats,
+    /// Файлы заметки в её правке `rev` (только по [`ALPN_15`]): сервер держит
+    /// их без срока, пока их держит хоть одна живая заметка или закреп. Весь
+    /// список сразу, он заменяет прежний. Ответ — `NoteFilesDone`.
+    ///
+    /// Отдельно от `NoteSet`, чтобы правка из `clipwire/14`, где о файлах не
+    /// знают, список не трогала, а заметку со старого сервера можно было
+    /// дополнить списком, не переписывая. Удаление заметки список снимает.
+    NoteFiles {
+        note_id: NoteId,
+        rev: u64,
+        blobs: Vec<BlobId>,
+    },
+}
+
+/// Чем кончился `NoteFiles`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NoteFilesStatus {
+    /// `missing` — каких из этих файлов на сервере нет или они не дописаны:
+    /// устройство, которое считало файл залитым, зальёт его заново.
+    Saved {
+        missing: Vec<BlobId>,
+    },
+    /// Такой правки уже (или ещё) нет: список пришлёт тот, кто видел новую.
+    Stale,
+    Failed(NoteFail),
 }
 
 /// Заметка на сервере (в `Notes`, `NoteChanged`, `NoteRejected`).
@@ -673,6 +707,12 @@ pub enum ServerMsg {
     NoteFailed { note_id: NoteId, reason: NoteFail },
     /// Ответ на `GetNoteStats`.
     NoteStats(NoteStats),
+    /// Ответ на `NoteFiles` (только по [`ALPN_15`]).
+    NoteFilesDone {
+        note_id: NoteId,
+        rev: u64,
+        status: NoteFilesStatus,
+    },
 }
 
 /// Первый кадр потока файла.
@@ -978,12 +1018,9 @@ mod tests {
         assert_eq!(alpn_version(ALPN), 3);
         assert_eq!(alpn_version(ALPN_7), 7);
         assert_eq!(alpn_version(ALPN_8), 8);
-        assert_eq!(ALPNS[0], ALPN_14);
-        assert_eq!(ALPNS[1], ALPN_13);
-        assert_eq!(ALPNS[2], ALPN_12);
-        assert_eq!(ALPNS[3], ALPN_11);
-        assert_eq!(ALPNS[4], ALPN_10);
-        assert_eq!(ALPNS[5], ALPN_9);
+        let versions = ALPNS.map(alpn_version);
+        assert_eq!(versions, [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3]);
+        assert!(!knows_note_files(ALPN_14) && knows_note_files(ALPN_15));
         assert!(!knows_notes(ALPN_13) && knows_notes(ALPN_14));
         assert_eq!(alpn_version(ALPN_13), 13);
         assert!(!knows_group_admins(ALPN_12) && knows_group_admins(ALPN_13));
@@ -1010,6 +1047,7 @@ mod tests {
             assert_eq!(knows_group_names(a), v >= 12);
             assert_eq!(knows_group_admins(a), v >= 13);
             assert_eq!(knows_notes(a), v >= 14);
+            assert_eq!(knows_note_files(a), v >= 15);
         }
         assert!(knows_deletes(b"clipwire/9"));
     }

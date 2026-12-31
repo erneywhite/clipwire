@@ -1,5 +1,6 @@
 // Строки заметки, как их отдаёт и принимает Rust (`notes.rs`).
 import type { Due } from './due.ts'
+import type { NoteFile } from './files.ts'
 
 export interface SourceApp {
   name: string
@@ -21,17 +22,19 @@ export interface Line {
   due: Due | null
   /** До какого момента отложено напоминание, мс Unix. */
   snooze: number | null
+  /** Файл или картинка. */
+  file: NoteFile | null
 }
 
 /** Виды строк, как `note::kind` в clipwire-core. */
-export const KIND = { text: 0, task: 1, clip: 2 } as const
+export const KIND = { text: 0, task: 1, clip: 2, file: 3 } as const
 
 export function newId(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('')
 }
 
 export function newLine(kind: number, text: string): Line {
-  return { id: newId(), kind, text, done: false, ext: '', app: null, conflict: null, due: null, snooze: null }
+  return { id: newId(), kind, text, done: false, ext: '', app: null, conflict: null, due: null, snooze: null, file: null }
 }
 
 function sameDue(a: Due | null, b: Due | null): boolean {
@@ -57,7 +60,7 @@ export function sameLines(a: Line[], b: Line[]): boolean {
   )
 }
 
-/** В заметке ничего нет. Строка незнакомого вида пустой не считается. */
+/** В заметке ничего нет. Файл и строка незнакомого вида пустыми не считаются. */
 export function isBlank(lines: Line[]): boolean {
   return lines.every((l) => l.kind <= KIND.clip && l.text.trim() === '')
 }

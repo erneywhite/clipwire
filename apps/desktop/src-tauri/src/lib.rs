@@ -13,6 +13,7 @@ mod link;
 mod linux_window;
 mod mcp;
 pub mod mcp_bridge;
+mod note_files;
 mod notes;
 mod popup;
 mod reminders;
@@ -865,6 +866,7 @@ pub fn run() {
         })
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
@@ -916,8 +918,21 @@ pub fn run() {
             notes::note_folder_create,
             notes::note_folder_rename,
             notes::note_add_entry,
+            notes::note_add_lines,
             notes::note_clip,
             notes::note_copy,
+            note_files::note_attach,
+            note_files::note_pick_files,
+            note_files::note_files_state,
+            note_files::note_files_fetch,
+            note_files::note_file_get,
+            note_files::note_file_retry,
+            note_files::note_file_thumb,
+            note_files::note_file_image,
+            note_files::note_file_open,
+            note_files::note_file_reveal,
+            note_files::note_file_copy,
+            note_files::note_file_save,
             notes::note_detach,
             notes::note_open,
             popup::popup_hide,
@@ -1089,7 +1104,9 @@ pub fn run() {
                 WindowEvent::Focused(true) if window.label() == "popup" => {
                     tracing::debug!("окно вставки получило фокус");
                 }
-                WindowEvent::Focused(false) if window.label() == "popup" => {
+                WindowEvent::Focused(false)
+                    if window.label() == "popup" && !note_files::dialog_open() =>
+                {
                     tracing::debug!("окно вставки потеряло фокус, прячу");
                     let _ = window.hide();
                 }

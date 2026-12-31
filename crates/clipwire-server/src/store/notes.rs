@@ -3,16 +3,21 @@
 //! Срока у заметки нет. Удалённая остаётся короткой записью, чтобы о ней
 //! узнали выключенные устройства, и чистится через [`NOTE_DELETED_KEEP`].
 //!
-//! Устроено как закрепы (`pins.rs`), но проще: содержимое одно и небольшое,
-//! файлов нет. `rev` — свой счётчик группы (`groups.note_rev`). Метка базы
+//! Устроено как закрепы (`pins.rs`), но проще: содержимое одно и небольшое.
+//! Файлы заметок (`clipwire/15`) держит та же таблица `pin_blobs`, поэтому
+//! сроки, квоты и сводки у них общие с файлами закрепов. Выпавший из заметки
+//! файл становится обычным и живёт ещё срок хранения: строку могут вернуть
+//! отменой или слиянием, а байты бывают только на сервере. `rev` — свой счётчик группы (`groups.note_rev`). Метка базы
 //! (`epoch`) общая с закрепами: она про базу, а не про вид записей.
+
+use std::collections::HashSet;
 
 use anyhow::{Context, Result};
 use clipwire_core::proto::NoteRecord;
-use clipwire_core::{GroupId, NoteId};
+use clipwire_core::{BlobId, GroupId, NoteId, PinId};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::Store;
+use super::{Store, pins};
 
 /// Место строки `notes` с индексами сверх самой заметки. Столбцов меньше, чем
 /// у `pins`, поэтому берётся замеренное для них число.
@@ -74,6 +79,25 @@ pub struct NoteQuota {
     pub max_bytes: u64,
     /// Байт у всех групп сервера (`CLIPWIRE_NOTE_TOTAL_BYTES`).
     pub max_total_bytes: u64,
+    /// Место файлов заметок и закрепов группы (`CLIPWIRE_PIN_BYTES`).
+    pub pin_bytes: u64,
+    /// Место обычных файлов группы (`CLIPWIRE_BLOB_QUOTA`).
+    pub blob_quota: u64,
+    /// Обычный файл, заведённый раньше, уже истёк.
+    pub not_before_ms: i64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum NoteFilesOutcome {
+    /// Второе — файлы списка, которых на сервере нет целиком.
+    Saved {
+        missing: Vec<BlobId>,
+    },
+    /// У заметки другой `rev`, она удалена или её нет.
+    Stale,
+    /// Сверх `pin_bytes`.
+    NoSpace,
+    Rotated,
 }
 
 /// Правка заметки (`ClientMsg::NoteSet`), уже проверенная на размер.
@@ -106,12 +130,28 @@ impl Store {
     /// транзакции. Удаление и правка, которая не увеличивает занятое,
     /// проходят и сверх пределов. Удалённую заметку можно завести сразу:
     /// так устройства переносят удаления в новую группу при смене ключа.
+    ///
+    /// Второе в паре — файлы удалённой заметки, строк которых больше нет: их
+    /// надо убрать с диска.
     pub fn set_note(
         &self,
         group: &GroupId,
         w: &NoteWrite<'_>,
         now_ms: i64,
         quota: NoteQuota,
+    ) -> Result<(NoteOutcome, Vec<BlobId>)> {
+        let mut freed = Vec::new();
+        let out = self.set_note_inner(group, w, now_ms, quota, &mut freed)?;
+        Ok((out, freed))
+    }
+
+    fn set_note_inner(
+        &self,
+        group: &GroupId,
+        w: &NoteWrite<'_>,
+        now_ms: i64,
+        quota: NoteQuota,
+        freed: &mut Vec<BlobId>,
     ) -> Result<NoteOutcome> {
         let g = &group.0[..];
         let id = &w.note_id.0[..];
@@ -175,8 +215,62 @@ impl Store {
                      updated_ms = excluded.updated_ms",
                 params![g, id, rev, w.live, w.body, now_ms],
             )?;
+            if !w.live {
+                *freed = replace_files(&tx, group, &w.note_id, &[], now_ms, quota)?;
+            }
             tx.commit()?;
             Ok(NoteOutcome::Accepted { rev: rev as u64 })
+        })
+    }
+
+    /// Файлы заметки (`ClientMsg::NoteFiles`). Второе — как у [`Store::set_note`].
+    pub fn set_note_files(
+        &self,
+        group: &GroupId,
+        note: &NoteId,
+        rev: u64,
+        blobs: &[BlobId],
+        now_ms: i64,
+        quota: NoteQuota,
+    ) -> Result<(NoteFilesOutcome, Vec<BlobId>)> {
+        self.write(|conn| {
+            let tx = conn.transaction()?;
+            let done = |o| Ok((o, Vec::new()));
+            if super::is_rotated(&tx, group)? {
+                return done(NoteFilesOutcome::Rotated);
+            }
+            let current = record_in(&tx, group, note)?;
+            if !current.is_some_and(|r| r.live && r.rev == rev) {
+                return done(NoteFilesOutcome::Stale);
+            }
+            let pin = PinId(note.0);
+            let old = pins::pin_blob_list(&tx, group, &pin)?;
+            let cost = |b: &[BlobId]| -> Result<u64> {
+                let unique: HashSet<_> = b.iter().collect();
+                Ok(unique.len() as u64 * pins::BLOB_REF_OVERHEAD
+                    + pins::own_files_bytes(&tx, group, &pin, b)?)
+            };
+            let (before, after) = (cost(&old)?, cost(blobs)?);
+            if after > before
+                && pins::pins_used(&tx, group)?.saturating_sub(before) + after > quota.pin_bytes
+            {
+                return done(NoteFilesOutcome::NoSpace);
+            }
+            // Каждое устройство сверяет списки в начале сессии, и обычно они те же.
+            let same = old.iter().collect::<HashSet<_>>() == blobs.iter().collect();
+            let freed = if same {
+                Vec::new()
+            } else {
+                replace_files(&tx, group, note, blobs, now_ms, quota)?
+            };
+            let mut missing = Vec::new();
+            for b in blobs {
+                if !is_whole(&tx, group, b)? {
+                    missing.push(*b);
+                }
+            }
+            tx.commit()?;
+            Ok((NoteFilesOutcome::Saved { missing }, freed))
         })
     }
 
@@ -233,6 +327,85 @@ impl Store {
     }
 }
 
+/// Лежит ли файл на сервере целиком.
+fn is_whole(tx: &Connection, group: &GroupId, blob: &BlobId) -> Result<bool> {
+    let row = tx.query_row(
+        "SELECT size, have FROM blobs WHERE group_id = ?1 AND blob_id = ?2",
+        params![&group.0[..], &blob.0[..]],
+        |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)),
+    );
+    let row = row.optional()?;
+    Ok(row.is_some_and(|(size, have)| have >= clipwire_core::blob::chunk_count(size)))
+}
+
+/// Заменить список файлов заметки. Файл, который больше никто не держит,
+/// становится обычным со сроком от этого момента. Заведённый под заметку при
+/// этом должен влезть в квоту файлов группы (иначе «вложил, залил, убрал» её
+/// обходило бы), а не влез — строка удаляется. Обычный файл (из истории) при
+/// нехватке места остаётся со своим прежним сроком. Возвращает удалённые.
+fn replace_files(
+    tx: &Connection,
+    group: &GroupId,
+    note: &NoteId,
+    blobs: &[BlobId],
+    now_ms: i64,
+    quota: NoteQuota,
+) -> Result<Vec<BlobId>> {
+    let (g, id) = (&group.0[..], &note.0[..]);
+    let old = pins::pin_blob_list(tx, group, &PinId(note.0))?;
+    tx.execute(
+        "DELETE FROM pin_blobs WHERE group_id = ?1 AND pin_id = ?2",
+        params![g, id],
+    )?;
+    for b in blobs {
+        tx.execute(
+            "INSERT OR IGNORE INTO pin_blobs (group_id, pin_id, blob_id) VALUES (?1, ?2, ?3)",
+            params![g, id, &b.0[..]],
+        )?;
+    }
+    let mut freed = Vec::new();
+    for b in old {
+        let own = tx.query_row(
+            "SELECT pin_only, created_ms FROM blobs
+             WHERE group_id = ?1 AND blob_id = ?2
+               AND NOT EXISTS (SELECT 1 FROM pin_blobs AS pb
+                               WHERE pb.group_id = ?1 AND pb.blob_id = ?2)",
+            params![g, &b.0[..]],
+            |r| Ok((r.get::<_, bool>(0)?, r.get::<_, i64>(1)?)),
+        );
+        let Some((own, created)) = own.optional()? else {
+            continue;
+        };
+        tx.execute(
+            "UPDATE blobs SET pin_only = 0, created_ms = ?3 WHERE group_id = ?1 AND blob_id = ?2",
+            params![g, &b.0[..], now_ms],
+        )?;
+        let used: i64 = tx.query_row(
+            &format!(
+                "SELECT COALESCE(SUM({}), 0) FROM blobs WHERE group_id = ?1 AND {}",
+                pins::sealed_sql(),
+                pins::unpinned_live_sql("?2")
+            ),
+            params![g, quota.not_before_ms],
+            |r| r.get(0),
+        )?;
+        let over = used.max(0) as u64 > quota.blob_quota;
+        if over && !own {
+            tx.execute(
+                "UPDATE blobs SET created_ms = ?3 WHERE group_id = ?1 AND blob_id = ?2",
+                params![g, &b.0[..], created],
+            )?;
+        } else if over {
+            tx.execute(
+                "DELETE FROM blobs WHERE group_id = ?1 AND blob_id = ?2",
+                params![g, &b.0[..]],
+            )?;
+            freed.push(b);
+        }
+    }
+    Ok(freed)
+}
+
 fn record_in(conn: &Connection, group: &GroupId, note: &NoteId) -> Result<Option<NoteRecord>> {
     let mut stmt = conn.prepare_cached(
         "SELECT note_id, rev, live, body FROM notes WHERE group_id = ?1 AND note_id = ?2",
@@ -260,6 +433,9 @@ mod tests {
         max_records: 1000,
         max_bytes: 1 << 30,
         max_total_bytes: 1 << 30,
+        pin_bytes: 1 << 30,
+        blob_quota: 1 << 30,
+        not_before_ms: 0,
     };
 
     fn store_with(groups: &[u8]) -> Store {
@@ -279,7 +455,7 @@ mod tests {
             live: body.is_some(),
             body: body.unwrap_or(b"gone"),
         };
-        s.set_note(&GroupId([g; 32]), &w, 1000, q).unwrap()
+        s.set_note(&GroupId([g; 32]), &w, 1000, q).unwrap().0
     }
 
     #[test]
@@ -379,6 +555,7 @@ mod tests {
             max_records: 0,
             max_bytes: 0,
             max_total_bytes: 0,
+            ..Q
         };
         assert_eq!(
             put(&s, 7, 1, 1, Some(&[0; 101]), none),
@@ -386,5 +563,89 @@ mod tests {
         );
         assert!(ok(put(&s, 7, 1, 1, Some(&[0; 50]), none)));
         assert!(ok(put(&s, 7, 1, 2, None, none)));
+    }
+
+    /// Файл заметки не истекает, правка без списка (`clipwire/14`) его не
+    /// трогает, а выпавший живёт ещё срок хранения, если влезает в квоту.
+    #[test]
+    fn files_live_with_note_and_outlast_removal() {
+        let (g, dev) = (GroupId([7; 32]), DeviceId([2; 32]));
+        let note = NoteId([1; 16]);
+        let blob = |n: u8| BlobId([n; 16]);
+        let begin = |s: &Store, b, now| {
+            s.blob_begin_with_pins(&g, &b, &dev, 100, now, now - 50, 0, 1 << 30, 1 << 30, 10)
+                .unwrap()
+        };
+        let files = |s: &Store, rev, b: &[BlobId], now, q| {
+            s.set_note_files(&g, &note, rev, b, now, q).unwrap()
+        };
+        let s = store_with(&[7]);
+        put(&s, 7, 1, 0, Some(b"a"), Q);
+        assert_eq!(files(&s, 9, &[blob(1)], 1000, Q).0, NoteFilesOutcome::Stale);
+        let tight = NoteQuota { pin_bytes: 1, ..Q };
+        assert_eq!(
+            files(&s, 1, &[blob(1)], 1000, tight).0,
+            NoteFilesOutcome::NoSpace
+        );
+        assert_eq!(
+            files(&s, 1, &[blob(1), blob(2)], 1000, Q),
+            (
+                NoteFilesOutcome::Saved {
+                    missing: vec![blob(1), blob(2)]
+                },
+                vec![]
+            )
+        );
+        // Квота обычных файлов нулевая: файлы заметки считаются с закрепами.
+        assert_eq!(begin(&s, blob(1), 1000), crate::store::BlobBegin::Created);
+        assert_eq!(begin(&s, blob(2), 1000), crate::store::BlobBegin::Created);
+        assert_eq!(
+            begin(&s, blob(3), 1000),
+            crate::store::BlobBegin::QuotaExceeded
+        );
+        s.blob_set_have(&g, &blob(1), 1).unwrap();
+        put(&s, 7, 1, 1, Some(b"old client"), Q);
+        assert_eq!(s.purge_expired_blobs(9000).unwrap(), []);
+
+        // Второй файл убрали: он дожил до своего нового срока и истёк.
+        let only_first = files(&s, 2, &[blob(1)], 4000, Q);
+        assert_eq!(
+            only_first,
+            (NoteFilesOutcome::Saved { missing: vec![] }, vec![])
+        );
+        // Вернули и убрали ещё раз: срок снова полный.
+        files(&s, 2, &[blob(1), blob(2)], 4500, Q);
+        files(&s, 2, &[blob(1)], 5000, Q);
+        assert_eq!(s.purge_expired_blobs(4800).unwrap(), []);
+        assert_eq!(s.purge_expired_blobs(5001).unwrap(), [(g, blob(2))]);
+        // Места под обычные файлы нет: строка уходит вместе с заметкой.
+        let full = NoteQuota { blob_quota: 0, ..Q };
+        let w = NoteWrite {
+            note_id: note,
+            base_rev: 2,
+            live: false,
+            body: b"gone",
+        };
+        assert_eq!(s.set_note(&g, &w, 6000, full).unwrap().1, [blob(1)]);
+        assert!(!s.blob_exists(&g, &blob(1)).unwrap());
+
+        // Файл из истории: места под новый срок нет, остаётся прежний.
+        let usual = s.blob_begin_with_pins(
+            &g,
+            &blob(4),
+            &dev,
+            100,
+            7000,
+            0,
+            1 << 30,
+            1 << 30,
+            1 << 30,
+            10,
+        );
+        assert_eq!(usual.unwrap(), crate::store::BlobBegin::Created);
+        put(&s, 7, 1, 3, Some(b"again"), Q);
+        files(&s, 4, &[blob(4)], 7500, Q);
+        assert_eq!(files(&s, 4, &[], 9000, full).1, []);
+        assert_eq!(s.purge_expired_blobs(7001).unwrap(), [(g, blob(4))]);
     }
 }

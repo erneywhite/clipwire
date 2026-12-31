@@ -139,6 +139,41 @@ pub trait ObjectStore: Send + Sync {
     }
 }
 
+/// Файлы заметок во внешнем хранилище: папка `<группа>-notes` рядом с
+/// `<группа>`. Чистка по сроку в версиях до 0.15 щадит только файлы закрепов,
+/// а в соседнюю папку не заходит.
+pub struct NotesArea(pub Arc<dyn ObjectStore>);
+
+/// Имя в папке заметок по обычному имени объекта.
+pub fn notes_name(name: &str) -> String {
+    match name.split_once('/') {
+        Some((group, rest)) => format!("{group}-notes/{rest}"),
+        None => format!("{name}-notes"),
+    }
+}
+
+impl ObjectStore for NotesArea {
+    fn put<'a>(&'a self, name: &'a str, data: Vec<u8>) -> StoreFuture<'a, ()> {
+        Box::pin(async move { self.0.put(&notes_name(name), data).await })
+    }
+    fn get<'a>(&'a self, name: &'a str, max: u64) -> StoreFuture<'a, Option<Vec<u8>>> {
+        Box::pin(async move { self.0.get(&notes_name(name), max).await })
+    }
+    fn head<'a>(&'a self, name: &'a str) -> StoreFuture<'a, Option<ObjectInfo>> {
+        Box::pin(async move { self.0.head(&notes_name(name)).await })
+    }
+    fn delete<'a>(&'a self, name: &'a str) -> StoreFuture<'a, ()> {
+        Box::pin(async move { self.0.delete(&notes_name(name)).await })
+    }
+    /// Имена в ответе настоящие, с папкой заметок.
+    fn list<'a>(&'a self, dir: &'a str) -> StoreFuture<'a, Vec<ObjectInfo>> {
+        Box::pin(async move { self.0.list(&notes_name(dir)).await })
+    }
+    fn delete_dir<'a>(&'a self, dir: &'a str) -> StoreFuture<'a, ()> {
+        Box::pin(async move { self.0.delete_dir(&notes_name(dir)).await })
+    }
+}
+
 /// Хранилище по настройкам группы. `None` — хранилище сервера Clipwire.
 pub fn open_store(cfg: &StorageConfig) -> Result<Option<Arc<dyn ObjectStore>>, StoreError> {
     Ok(match cfg {

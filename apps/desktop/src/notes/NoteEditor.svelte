@@ -1,7 +1,7 @@
 <script lang="ts" module>
   import type { Mark } from './model'
 
-  export type NoteAct = Mark | 'task' | 'remind'
+  export type NoteAct = Mark | 'task' | 'remind' | 'file'
 </script>
 
 <script lang="ts">
@@ -17,9 +17,11 @@
   import { t } from '../lib/i18n'
   import { deviceName, isMac } from '../lib/platform'
   import DuePicker from './DuePicker.svelte'
+  import FileLayer from './FileLayer.svelte'
   import NoteBar from './NoteBar.svelte'
   import { dueLong, dueShort, isLate, repeatLabel, type Due } from './due'
-  import { NOTE_ROOM, noteSize, type Line } from './lines'
+  import { pastesFiles } from './files'
+  import { isBlank, NOTE_ROOM, noteSize, type Line } from './lines'
   import { inline } from './md'
   import {
     acceptDue,
@@ -27,8 +29,10 @@
     copyText,
     createState,
     format,
+    lineAfterFile,
     lineBelow,
     pasteText,
+    pickedFile,
     picking,
     replaceDoc,
     setDue,
@@ -43,6 +47,7 @@
     autofocus = false,
     compact = false,
     onclip,
+    onsay,
     oncreated,
     ongone,
     onescape,
@@ -58,6 +63,8 @@
     compact?: boolean
     /** Кнопка у вставки из буфера. */
     onclip: (text: string) => void
+    /** Короткое сообщение об удаче. */
+    onsay?: (text: string) => void
     oncreated?: (id: string) => void
     ongone?: () => void
     onescape?: () => void
@@ -71,6 +78,8 @@
   let host: HTMLDivElement
   let view: EditorView | undefined
   let sync: NoteSync | undefined
+  let into = ''
+  let files: ReturnType<typeof FileLayer> | undefined = $state()
   let save = $state<SaveState>('new')
   let error = $state('')
   let empty = $state(false)
@@ -91,6 +100,32 @@
   export async function flush(): Promise<boolean> {
     await sync?.flush()
     return !sync?.unsaved
+  }
+
+  /** Файлы, которые ещё копируются в заметку; null — таких нет. */
+  export function attaching(): Promise<void> | null {
+    return files?.attaching() ?? null
+  }
+
+  /** Вложить пришлось бы с вопросом, и он ждёт ответа. */
+  export function asks(): boolean {
+    return files?.asks() ?? false
+  }
+
+  // Дописывает правку при закрытии. Файл мог ещё копироваться, и тогда он
+  // уходит в конец заметки уже без редактора.
+  let closing: Promise<void> | undefined
+  // Пустую заметку закрытие убирает само, и для файла нужна новая. Заметку с
+  // текстом мог удалить только человек, возвращать её незачем.
+  let blank = false
+  let lateId: string | null = null
+  function insertLate(line: Line | Line[]) {
+    // По очереди: иначе каждый файл завёл бы свою заметку.
+    closing = closing!.then(async () => {
+      const id: string | null = lateId ?? sync?.id ?? null
+      const create = blank || id === null ? into : null
+      lateId = await api.noteAddLines(id, [line].flat(), create)
+    }).catch((e) => onsay?.(String(e)))
   }
 
   /** Правка не помещается в заметку. Убавлять можно и сверх предела. */
@@ -280,7 +315,7 @@
     const v: EditorView = new EditorView(host, {
       state: createState(note?.lines ?? [], labels),
       attributes: { 'aria-label': t('Текст заметки'), role: 'textbox', 'aria-multiline': 'true', spellcheck: 'false' },
-      nodeViews: { task: taskView, clip: clipView },
+      nodeViews: { task: taskView, clip: clipView, file: (n, w, pos) => files!.nodeView(n, w, pos) },
       dispatchTransaction(tr) {
         if (tr.docChanged && !tr.getMeta('remote') && tooBig(tr)) {
           // Набранное браузер уже вписал в страницу: вернуть как было.
@@ -296,14 +331,16 @@
         if (!tr.getMeta('remote')) sync?.edited()
       },
       handleTextInput(_v, _from, _to, text) {
-        const tr = typeBox(v.state, text)
+        const tr = pickedFile(v.state) ? lineAfterFile(v.state, text) : typeBox(v.state, text)
         if (tr) v.dispatch(tr)
         return !!tr
       },
       // Всегда текстом: оформление из чужих программ заметке не нужно.
       handlePaste(_v, e) {
-        const text = e.clipboardData?.getData('text/plain')
-        if (text) v.dispatch(pasteText(v.state, text))
+        const text = e.clipboardData?.getData('text/plain') ?? ''
+        const names = [...(e.clipboardData?.files ?? [])].map((f) => f.name)
+        if (pastesFiles(text, names)) void files?.attach({ from: 'clipboard', names })
+        else if (text) v.dispatch(pasteText(v.state, text))
         return true
       },
       clipboardTextSerializer: copyText,
@@ -343,6 +380,21 @@
           closePicker()
           return true
         }
+        const node = pickedFile(v.state)
+        // Иероглифы и буквы с ударением браузер вписывает в страницу сам: место
+        // им нужно до начала ввода.
+        if (node && (e.key === 'Process' || e.key === 'Dead' || (e.keyCode === 229 && e.key.length === 1))) {
+          v.dispatch(lineAfterFile(v.state))
+          return false
+        }
+        if (node && !e.isComposing) {
+          if (e.key === 'Enter') void files?.open(node.attrs.file)
+          else if ((isMac ? e.metaKey : e.ctrlKey) && e.code === 'KeyC') files?.copy(node.attrs.file)
+          else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10'))
+            files?.menuFor(node.attrs.file, v.nodeDOM(v.state.selection.from) as HTMLElement)
+          else if (e.key !== 'Escape') return false
+          if (e.key !== 'Escape') return true
+        }
         if (e.key !== 'Escape' || !onescape || e.isComposing) return false
         onescape()
         return true
@@ -351,7 +403,7 @@
     view = v
     // Папка берётся на момент открытия: недописанная заметка сохраняется уже
     // после того, как выбрали другую.
-    const into = folder
+    into = folder
     const store = {
       get: api.noteGet,
       save: (id: string | null, seen: Line[], lines: Line[]) => api.noteSave(id, seen, lines, into),
@@ -377,7 +429,8 @@
     return () => {
       clearInterval(clock)
       if (picker) void unmount(picker)
-      void s.close()
+      blank = isBlank(toLines(v.state.doc))
+      closing = s.close()
       v.destroy()
     }
   })
@@ -387,6 +440,7 @@
     if (!view) return
     error = ''
     if (what === 'remind') return remind()
+    if (what === 'file') return void files?.pick()
     const done = (what === 'task' ? toggleTask : format(what))(view.state, view.dispatch)
     if (!done) error = t('В блоке кода форматирования нет')
     view.focus()
@@ -394,18 +448,20 @@
 
   async function fromClipboard() {
     try {
-      const { line, local_only } = await api.noteClip(
+      const { line, entry, local_only } = await api.noteClip(
         view ? toLines(view.state.doc).flatMap((l) => (l.app?.icon ? [l.app.name] : [])) : [],
       )
-      if (local_only) asking = line
+      if (!line) await files?.attach({ from: 'entry', id: entry })
+      else if (local_only) asking = line
       else insert(line)
     } catch (e) {
       error = String(e)
     }
   }
 
-  function insert(line: Line) {
+  function insert(line: Line | Line[]) {
     asking = null
+    if (closing) return insertLate(line)
     if (!view) return
     view.dispatch(addClip(view.state, line))
     view.focus()
@@ -414,6 +470,7 @@
 
 {#if !compact}<NoteBar onact={act} />{/if}
 <div class="doc" class:empty data-hint={t('Напишите что-нибудь, [] и пробел — пункт')} bind:this={host}></div>
+<FileLayer bind:this={files} view={() => view} oninsert={insert} onerror={(text) => (error = text)} {onsay} />
 {#if asking}
   <div class="ask" role="alert">
     <p>{t('Эта запись не уходит на другие устройства, а заметка видна всей группе.')}</p>
@@ -627,6 +684,111 @@
   .doc :global(.clip-from img) {
     width: 14px;
     height: 14px;
+  }
+  /* Картинки подряд стоят в ряд, файлы — карточками во всю ширину. */
+  .doc :global(.pic) {
+    display: inline-block;
+    position: relative;
+    max-width: 100%;
+    height: 100px;
+    margin: 4px 8px 4px 0;
+    vertical-align: top;
+    overflow: hidden;
+    border: 1px solid var(--c-border);
+    border-radius: var(--radius-s);
+    background: var(--c-bg);
+    cursor: zoom-in;
+  }
+  .doc :global(.pic img) {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .doc :global(.pic .file-text) {
+    padding: 8px;
+  }
+  .doc :global(.pic .file-act) {
+    position: absolute;
+    left: 6px;
+    bottom: 6px;
+    background: var(--c-surface);
+  }
+  .doc :global(.file) {
+    display: grid;
+    grid-template-columns: 18px minmax(0, 1fr) auto;
+    gap: 10px;
+    align-items: center;
+    margin: 6px 0;
+    padding: 8px 10px;
+    border: 1px solid var(--c-border);
+    border-radius: var(--radius-s);
+    background: var(--c-bg);
+    line-height: 1.4;
+    cursor: pointer;
+  }
+  .doc :global(.file:hover) {
+    background: var(--c-hover);
+  }
+  .doc :global(.file > svg) {
+    width: 18px;
+    height: 18px;
+    fill: none;
+    stroke: var(--c-muted);
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .doc :global(.pic),
+  .doc :global(.file) {
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .doc :global(.pic.ProseMirror-selectednode),
+  .doc :global(.file.ProseMirror-selectednode) {
+    outline: 2px solid var(--c-accent);
+    outline-offset: -2px;
+  }
+  .doc :global(.file-text b),
+  .doc :global(.file-text small) {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .doc :global(.file-text b) {
+    font-weight: 500;
+  }
+  .doc :global(.file-text small) {
+    font: 400 var(--text-xs) / 1.5 var(--font-mono);
+    color: var(--c-muted);
+  }
+  .doc :global(.file-text .err) {
+    color: var(--c-danger);
+  }
+  .doc :global(.file-line) {
+    display: block;
+    height: 3px;
+    margin-top: 6px;
+    border-radius: 2px;
+    background: linear-gradient(var(--c-accent), var(--c-accent)) 0 / calc(var(--part) * 100%) 100% no-repeat var(--c-border);
+  }
+  .doc :global(.pic [hidden]),
+  .doc :global(.file [hidden]) {
+    display: none;
+  }
+  .doc :global(.file-act) {
+    padding: 3px 9px;
+    border: 1px solid var(--c-border);
+    border-radius: var(--radius-s);
+    background: none;
+    color: var(--c-text);
+    font: 400 var(--text-s) / 1.4 var(--font-ui);
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .doc :global(.file-act:hover) {
+    background: var(--c-hover);
   }
   .doc :global(.md-code) {
     font-family: var(--font-mono);

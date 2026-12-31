@@ -333,9 +333,10 @@ async fn abort(
         let _writer = live.writer.lock().await;
         // Сначала строка: новый Get после этого получит NotFound, а не
         // подпишется на удаляемый файл.
-        shared.store.blob_delete(group, &blob)?;
-        shared.blobs.remove(group, &blob);
-        live.state.send_modify(|p| p.cancelled = true);
+        if shared.store.blob_delete(group, &blob)? || !shared.store.blob_exists(group, &blob)? {
+            shared.blobs.remove(group, &blob);
+            live.state.send_modify(|p| p.cancelled = true);
+        }
     }
     write_msg(send, &BlobReply::Aborted).await?;
     Ok(())

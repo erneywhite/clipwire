@@ -444,6 +444,18 @@ impl GroupStorage {
         key.seal_config(&cfg).ok()
     }
 
+    /// Какое внешнее хранилище выбрано; `None` — сервер Clipwire. Смена
+    /// срока или ключа доступа хранилище не меняет.
+    pub fn location(&self) -> Option<String> {
+        let c = self.lock();
+        c.store.as_ref()?;
+        Some(match &c.cfg.storage {
+            StorageConfig::S3(s) => format!("s3 {} {} {}", s.endpoint, s.bucket, s.prefix),
+            StorageConfig::Sftp(s) => format!("sftp {}:{} {} {}", s.host, s.port, s.user, s.path),
+            StorageConfig::Server => "test".into(),
+        })
+    }
+
     /// Файлы живых закрепов: их чистка по сроку не удаляет.
     /// Держит ли этот файл живой закреп (по книге закрепов).
     pub fn is_kept(&self, blob: clipwire_core::BlobId) -> bool {
