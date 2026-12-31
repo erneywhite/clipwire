@@ -62,8 +62,8 @@ const en: Record<string, string> = {
   'Нужна MinIO и большинству совместимых хранилищ; у AWS можно выключить.': 'Required by MinIO and most compatible storage; can be turned off for AWS.',
   'Адрес без HTTPS: ключ доступа и подпись запросов идут открытым текстом. Подходит только для своей локальной сети. Сами файлы всё равно зашифрованы ключом группы.':
     'The address is not HTTPS: the access key and request signatures are sent in plain text. Only suitable for your own local network. The files themselves are still encrypted with the group key.',
-  'Устройства сами удаляют старые файлы по сроку ниже. Надёжнее добавить ещё и правило жизненного цикла в бакете (Lifecycle rule) на тот же срок: тогда файлы удалятся, даже если все устройства выключены.':
-    'Devices delete old files themselves after the period below. For reliability, also add a lifecycle rule to the bucket with the same period: then files are removed even if all devices are off.',
+  'Устройства сами удаляют старые файлы по сроку ниже. Правило жизненного цикла (Lifecycle rule) в бакете не ставьте: оно удалит и файлы закрепов и заметок, которые хранятся без срока.':
+    'Devices delete old files themselves after the period below. Do not add a lifecycle rule to the bucket: it would also delete the files of pins and notes, which are kept with no time limit.',
   'Сервер': 'Server',
   'Порт': 'Port',
   'Пользователь': 'User',

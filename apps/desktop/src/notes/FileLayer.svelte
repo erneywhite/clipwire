@@ -21,6 +21,7 @@
   import { isMac } from '../lib/platform'
   import { askText, card, isPicture, thumbWidth, type AttachAsk, type FileSource, type FileState, type FilesMode, type Moving, type NoteFile } from './files'
   import type { Line } from './lines'
+  import { removeFile } from './model'
 
   let {
     view,
@@ -79,15 +80,17 @@
   }
 
   // ── Действия ──
-  /** Убрать строку с этим файлом. */
-  function drop(blob: string) {
+  /** Убрать строку с файлом. */
+  function drop(which: (n: Node) => boolean) {
     const v = view()
     if (!v) return
     let at = -1
-    v.state.doc.forEach((n, pos) => void (n.attrs.file?.blob === blob && (at = pos)))
-    if (at >= 0) v.dispatch(v.state.tr.delete(at, at + v.state.doc.nodeAt(at)!.nodeSize))
+    v.state.doc.forEach((n, pos) => void (n.attrs.file && which(n) && (at = pos)))
+    if (at >= 0) v.dispatch(removeFile(v.state, at))
     v.focus()
   }
+
+  const dropFile = (f: NoteFile) => drop((n) => n.attrs.file.blob === f.blob)
 
   export async function open(f: NoteFile) {
     onerror('')
@@ -103,6 +106,12 @@
     api.noteFileCopy(f.blob).then(() => onsay?.(t('Скопировано')), fail)
   }
 
+  /** Вырезать. Строка уходит, только когда файл уже в буфере: его могло не быть на этом устройстве. */
+  export function cut({ attrs: { id, file } }: Node) {
+    onerror('')
+    api.noteFileCopy(file.blob).then(() => drop((n) => n.attrs.id === id), fail)
+  }
+
   async function saveAs(f: NoteFile) {
     picking.now = true
     try {
@@ -116,7 +125,7 @@
 
   function press(f: NoteFile, what: 'cancel' | 'get' | 'retry') {
     onerror('')
-    if (what === 'cancel') drop(f.blob)
+    if (what === 'cancel') dropFile(f)
     else (what === 'get' ? api.noteFileGet(f.blob) : api.noteFileRetry(f.blob)).then(refresh, fail)
   }
 
@@ -356,7 +365,7 @@
     <button role="menuitem" onclick={() => choose(saveAs)}>{t('Сохранить как…')}</button>
     <button role="menuitem" onclick={() => choose((f) => api.noteFileReveal(f.blob).catch(fail))}>{t('Показать в папке')}</button>
     <hr />
-    <button role="menuitem" class="danger" onclick={() => choose((f) => drop(f.blob))}>{t('Убрать из заметки')}<kbd>{isMac ? '⌫' : 'Del'}</kbd></button>
+    <button role="menuitem" class="danger" onclick={() => choose(dropFile)}>{t('Убрать из заметки')}<kbd>{isMac ? '⌫' : 'Del'}</kbd></button>
   </div>
 {/if}
 

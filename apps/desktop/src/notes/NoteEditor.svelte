@@ -353,6 +353,21 @@
         return !!link
       },
       handleDOMEvents: {
+        // Сюда приходят меню «Правка» на macOS, Shift+Delete и Ctrl+Insert.
+        copy(_v, e) {
+          const node = pickedFile(v.state)
+          if (!node) return false
+          e.preventDefault()
+          files?.copy(node.attrs.file)
+          return true
+        },
+        cut(_v, e) {
+          const node = pickedFile(v.state)
+          if (!node) return false
+          e.preventDefault()
+          files?.cut(node)
+          return true
+        },
         // Щелчок по пустому месту под последним блоком.
         mousedown(_v, e) {
           const last = v.dom.lastElementChild
@@ -390,6 +405,7 @@
         if (node && !e.isComposing) {
           if (e.key === 'Enter') void files?.open(node.attrs.file)
           else if ((isMac ? e.metaKey : e.ctrlKey) && e.code === 'KeyC') files?.copy(node.attrs.file)
+          else if ((isMac ? e.metaKey : e.ctrlKey) && e.code === 'KeyX') files?.cut(node)
           else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10'))
             files?.menuFor(node.attrs.file, v.nodeDOM(v.state.selection.from) as HTMLElement)
           else if (e.key !== 'Escape') return false
