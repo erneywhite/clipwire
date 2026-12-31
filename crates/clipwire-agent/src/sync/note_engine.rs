@@ -374,9 +374,13 @@ impl Engine {
         if !self.ns.files {
             return;
         }
-        for (note_id, rev, blobs) in notes.unlisted() {
+        let lists = notes.unlisted();
+        let held: Vec<NoteId> = (lists.iter().filter(|l| !l.2.is_empty()))
+            .map(|l| l.0)
+            .collect();
+        self.on_notes(move |n| n.files.listing(&held)).await;
+        for (note_id, rev, blobs) in lists {
             let l = (rev, blobs);
-            notes.files.listing(note_id, &l.1);
             if self.ns.busy.contains_key(&note_id) || self.ns.lists.get(&note_id) == Some(&l) {
                 continue;
             }

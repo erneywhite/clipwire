@@ -134,11 +134,14 @@ fn is_pasted(files: &[FileRef], names: &[String]) -> bool {
 
 /// Те ли файлы в буфере, что в записи истории. Своя запись сверяется по путям:
 /// одноимённый файл из другой папки — уже другой. Файлы чужой записи лежат
-/// здесь в кэше, у них общее только имя.
-fn is_same(entry: &[FileRef], own: bool, now: &[FileRef]) -> bool {
+/// здесь в кэше `dir`, свой одноимённый с ними не путается.
+fn is_same(entry: &[FileRef], own: bool, now: &[FileRef], dir: &Path) -> bool {
+    let at = |f: &FileRef| {
+        clipwire_agent::pin_files::local_bytes(f, own, dir).map(|b| b.path().to_path_buf())
+    };
     entry.len() == now.len()
-        && entry.iter().zip(now).all(|(a, b)| {
-            a.path == b.path || (!own && clipwire_agent::blobs::sanitize_name(&a.name) == b.name)
+        && (entry.iter().zip(now)).all(|(a, b)| {
+            a.path == b.path || (!own && at(a).as_deref() == Some(Path::new(&b.path)))
         })
 }
 
@@ -176,7 +179,7 @@ fn find(state: &AppState, source: Source) -> CmdResult<(Found, bool)> {
             // вставляет их сам.
             if let Some(f) = clipwire_agent::clipboard::read_files() {
                 let same = matches!(&last, Some((Found::Files(l, Some(e)), _))
-                    if is_same(l, e.local, &f));
+                    if is_same(l, e.local, &f, &clipwire_agent::blobs::files_dir(&state.paths.dir)));
                 return match last {
                     Some(l) if same => Ok(l),
                     _ => Ok((Found::Files(f, None), false)),
@@ -563,14 +566,10 @@ mod tests {
             path: format!("{dir}/{name}"),
             ..clipwire_agent::clipboard::local_file_ref(Path::new("x"))
         };
-        assert!(is_same(&[f("a.pdf", "old")], true, &[f("a.pdf", "old")]));
-        assert!(!is_same(&[f("a.pdf", "old")], true, &[f("a.pdf", "new")]));
-        assert!(is_same(&[f("a.pdf", "far")], false, &[f("a.pdf", "cache")]));
-        assert!(!is_same(
-            &[f("a.pdf", "far")],
-            false,
-            &[f("b.pdf", "cache")]
-        ));
+        let dir = Path::new("cache");
+        let same = |own, a: &str, b: &str| is_same(&[f("a.pdf", a)], own, &[f("a.pdf", b)], dir);
+        assert!(same(true, "old", "old") && !same(true, "old", "new"));
+        assert!(!same(false, "far", "mine"));
     }
 
     #[test]

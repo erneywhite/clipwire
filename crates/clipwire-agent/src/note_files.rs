@@ -211,10 +211,10 @@ impl NoteFiles {
         lock(&self.refused).get(id).is_some_and(|(l, _)| l == blobs)
     }
 
-    /// Список уходит на сервер: ответ может и не дойти.
-    pub(crate) fn listing(&self, id: NoteId, blobs: &[BlobId]) {
-        if !blobs.is_empty() && !self.read(|s| s.held.contains(&id)) {
-            self.edit(|s| s.held.insert(id));
+    /// Непустые списки этих заметок уходят на сервер: ответ может и не дойти.
+    pub(crate) fn listing(&self, ids: &[NoteId]) {
+        if ids.iter().any(|id| !self.read(|s| s.held.contains(id))) {
+            self.edit(|s| s.held.extend(ids));
         }
     }
 
@@ -506,10 +506,16 @@ pub fn copy_dir(from: &Path, dest: &Path) -> Result<(u64, u64)> {
     Ok((scan.bytes, res?))
 }
 
+/// Временное имя рядом с `dest`. Само имя `dest` в него не входит: длинное
+/// русское вместе с добавкой не влезло бы в 255 байт.
+fn temp_near(dest: &Path) -> PathBuf {
+    dest.with_file_name(format!(".{}.tmp", uuid::Uuid::now_v7()))
+}
+
 /// Копия через временный файл: недописанная не выглядит готовой. Блокирующая.
 pub fn copy_file(from: &Path, dest: &Path) -> Result<()> {
     // Имя случайное: рядом с выбранным в «Сохранить как…» лежит чужое.
-    let tmp = crate::folder::with_suffix(dest, &format!(".{}.tmp", uuid::Uuid::now_v7()));
+    let tmp = temp_near(dest);
     std::fs::create_dir_all(dest.parent().context("нет папки")?)?;
     let res = std::fs::copy(from, &tmp).and_then(|_| std::fs::rename(&tmp, dest));
     if res.is_err() {
@@ -528,7 +534,7 @@ pub fn save_dir(from: &Path, dest: &Path, foreign: bool) -> Result<()> {
         !dest.is_dir(),
         tr("такая папка уже есть, выберите другое имя")
     );
-    let tmp = crate::folder::with_suffix(dest, &format!(".{}.tmp", uuid::Uuid::now_v7()));
+    let tmp = temp_near(dest);
     let res = copy_tree(from, &tmp, foreign).and_then(|()| {
         if dest.is_file() {
             std::fs::remove_file(dest)?;
@@ -810,7 +816,9 @@ pub async fn fetch_all(notes: &Arc<Notes>, blobs: Option<&Arc<Blobs>>) -> Vec<St
     });
     let far = far.await.unwrap_or_default();
     // Без связи каждый файл ждал бы её отдельно. Обрыв замечается не сразу,
-    // поэтому после двух сетевых отказов подряд остальное не пробуется.
+    // поэтому после двух долгих ожиданий подряд остальное не пробуется. Ответ
+    // сервера и быстрый отказ не в счёт: иначе два битых файла, вложенных
+    // исключаемым устройством, не дали бы скачать все остальные.
     let mut misses = 0;
     let blobs = match blobs {
         Some(b) if !far.is_empty() && b.can_download().await => Some(b),
@@ -818,18 +826,21 @@ pub async fn fetch_all(notes: &Arc<Notes>, blobs: Option<&Arc<Blobs>>) -> Vec<St
     };
     let mut lost = Vec::new();
     for f in far {
+        let t0 = Instant::now();
         let res = match blobs.filter(|_| misses < 2) {
             Some(b) => fetch(notes, b, &f).await.map(|_| ()),
             None => Err(anyhow::anyhow!("{}", tr("нет связи с сервером"))),
         };
-        let gone = |e: &anyhow::Error| {
-            e.downcast_ref::<clipwire_core::proto::BlobFail>()
-                == Some(&clipwire_core::proto::BlobFail::NotFound)
+        let waited = |e: &anyhow::Error| {
+            e.downcast_ref::<clipwire_core::proto::BlobFail>().is_none()
+                && t0.elapsed() > Duration::from_secs(5)
         };
-        misses = match &res {
-            Err(e) if !gone(e) => misses + 1,
-            _ => 0,
-        };
+        match &res {
+            Err(e) if waited(e) => misses += 1,
+            // Дальше уже не пробуем, и сбрасывать счёт нельзя.
+            Err(_) if misses >= 2 => {}
+            _ => misses = 0,
+        }
         if let Err(e) = res {
             tracing::warn!("файл заметки не скачался перед уходом из группы: {e:#}");
             lost.push(f.name);
@@ -949,7 +960,7 @@ mod tests {
                 s.sent.insert(BlobId([1; 16]), SERVER_PLACE.into());
                 s.sent.insert(BlobId([2; 16]), "s3".into());
             });
-            f.listing(NoteId([1; 16]), &[BlobId([1; 16])]);
+            f.listing(&[NoteId([1; 16])]);
         };
         f.session([1; 32], true);
         fill();
@@ -981,7 +992,7 @@ mod tests {
             s.sent.insert(a, SERVER_PLACE.into());
             s.sent.insert(b, "s3".into());
         });
-        f.listing(id, &[a, b]);
+        f.listing(&[id]);
         f.set_listed(id, vec![a, b], &[a, b]);
         assert!(f.is_listed(&id, &[a, b]));
         assert_eq!(f.read(|s| s.sent.keys().copied().collect::<Vec<_>>()), [b]);
@@ -1006,7 +1017,7 @@ mod tests {
         let (id, live) = (note.id, note.note);
         assert!(notes.accepted(&id, 1, live.clone()));
         assert_eq!(notes.unlisted(), [(id, 1, vec![f.blob])]);
-        notes.files.listing(id, &[f.blob]);
+        notes.files.listing(&[id]);
         notes.files.set_listed(id, vec![f.blob], &[]);
         assert_eq!(notes.unlisted(), []);
 

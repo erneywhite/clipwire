@@ -526,22 +526,26 @@ pub async fn note_add_entry(
     if id.is_some_and(|id| state.notes.get(&id).is_none()) {
         return Err(tr("Этой заметки уже нет").into());
     }
-    append(&state, id, "", add).map_err(save_error)?;
+    append(&state, id, Some(""), add).map_err(save_error)?;
     changed(&app);
     Ok(None)
 }
 
-/// Дописать строки в конец заметки, а если её нет — в новую в папке `folder`.
+/// Дописать строки в конец заметки, а если её нет — в новую в папке
+/// `create`. `create: None` — новую не заводить. Возвращает, куда дописалось.
 fn append(
     state: &AppState,
     id: Option<NoteId>,
-    folder: &str,
+    create: Option<&str>,
     mut add: Vec<Line>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<NoteId>> {
     let cur = id.and_then(|id| state.notes.get(&id));
     let Some(cur) = cur.filter(|v| !v.note.deleted) else {
-        state.notes.create_in(folder, with_entry(vec![], add)?)?;
-        return Ok(());
+        let Some(folder) = create else {
+            return Ok(None);
+        };
+        let v = state.notes.create_in(folder, with_entry(vec![], add)?)?;
+        return Ok(Some(v.id));
     };
     let lines = cur.note.lines.clone();
     for l in &mut add {
@@ -550,23 +554,24 @@ fn append(
     state
         .notes
         .save(&cur.id, &cur.note.lines, with_entry(lines, add)?)?;
-    Ok(())
+    Ok(Some(cur.id))
 }
 
 /// Дописать в заметку файлы, которые скопировались уже после того, как её
-/// редактор закрыли.
+/// редактор закрыли. `create` — папка для новой заметки, если прежней нет;
+/// `None` — её удалили намеренно. Возвращает id заметки с файлами.
 #[tauri::command(async)]
 pub fn note_add_lines(
     app: AppHandle,
     id: Option<String>,
     lines: Vec<LineDto>,
-    folder: String,
-) -> CmdResult<()> {
+    create: Option<String>,
+) -> CmdResult<Option<String>> {
     let id = id.as_deref().map(note_id).transpose()?;
     let add = lines.into_iter().map(line_from).collect::<CmdResult<_>>()?;
-    append(&app.state::<AppState>(), id, &folder, add).map_err(save_error)?;
+    let id = append(&app.state::<AppState>(), id, create.as_deref(), add).map_err(save_error)?;
     changed(&app);
-    Ok(())
+    Ok(id.map(|id| hex(&id.0)))
 }
 
 /// Последнее скопированное — для кнопки «Из буфера». `have` — программы,

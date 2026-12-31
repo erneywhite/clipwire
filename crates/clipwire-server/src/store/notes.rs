@@ -256,7 +256,13 @@ impl Store {
             {
                 return done(NoteFilesOutcome::NoSpace);
             }
-            let freed = replace_files(&tx, group, note, blobs, now_ms, quota)?;
+            // Каждое устройство сверяет списки в начале сессии, и обычно они те же.
+            let same = old.iter().collect::<HashSet<_>>() == blobs.iter().collect();
+            let freed = if same {
+                Vec::new()
+            } else {
+                replace_files(&tx, group, note, blobs, now_ms, quota)?
+            };
             let mut missing = Vec::new();
             for b in blobs {
                 if !is_whole(&tx, group, b)? {
@@ -335,7 +341,8 @@ fn is_whole(tx: &Connection, group: &GroupId, blob: &BlobId) -> Result<bool> {
 /// Заменить список файлов заметки. Файл, который больше никто не держит,
 /// становится обычным со сроком от этого момента. Заведённый под заметку при
 /// этом должен влезть в квоту файлов группы (иначе «вложил, залил, убрал» её
-/// обходило бы), а не влез — строка удаляется. Возвращает удалённые.
+/// обходило бы), а не влез — строка удаляется. Обычный файл (из истории) при
+/// нехватке места остаётся со своим прежним сроком. Возвращает удалённые.
 fn replace_files(
     tx: &Connection,
     group: &GroupId,
@@ -359,24 +366,20 @@ fn replace_files(
     let mut freed = Vec::new();
     for b in old {
         let own = tx.query_row(
-            "SELECT pin_only FROM blobs
+            "SELECT pin_only, created_ms FROM blobs
              WHERE group_id = ?1 AND blob_id = ?2
                AND NOT EXISTS (SELECT 1 FROM pin_blobs AS pb
                                WHERE pb.group_id = ?1 AND pb.blob_id = ?2)",
             params![g, &b.0[..]],
-            |r| r.get::<_, bool>(0),
+            |r| Ok((r.get::<_, bool>(0)?, r.get::<_, i64>(1)?)),
         );
-        let Some(own) = own.optional()? else {
+        let Some((own, created)) = own.optional()? else {
             continue;
         };
         tx.execute(
             "UPDATE blobs SET pin_only = 0, created_ms = ?3 WHERE group_id = ?1 AND blob_id = ?2",
             params![g, &b.0[..], now_ms],
         )?;
-        // Обычный файл в квоту уже входил и может быть нужен истории.
-        if !own {
-            continue;
-        }
         let used: i64 = tx.query_row(
             &format!(
                 "SELECT COALESCE(SUM({}), 0) FROM blobs WHERE group_id = ?1 AND {}",
@@ -386,7 +389,13 @@ fn replace_files(
             params![g, quota.not_before_ms],
             |r| r.get(0),
         )?;
-        if used.max(0) as u64 > quota.blob_quota {
+        let over = used.max(0) as u64 > quota.blob_quota;
+        if over && !own {
+            tx.execute(
+                "UPDATE blobs SET created_ms = ?3 WHERE group_id = ?1 AND blob_id = ?2",
+                params![g, &b.0[..], created],
+            )?;
+        } else if over {
             tx.execute(
                 "DELETE FROM blobs WHERE group_id = ?1 AND blob_id = ?2",
                 params![g, &b.0[..]],
@@ -619,5 +628,24 @@ mod tests {
         };
         assert_eq!(s.set_note(&g, &w, 6000, full).unwrap().1, [blob(1)]);
         assert!(!s.blob_exists(&g, &blob(1)).unwrap());
+
+        // Файл из истории: места под новый срок нет, остаётся прежний.
+        let usual = s.blob_begin_with_pins(
+            &g,
+            &blob(4),
+            &dev,
+            100,
+            7000,
+            0,
+            1 << 30,
+            1 << 30,
+            1 << 30,
+            10,
+        );
+        assert_eq!(usual.unwrap(), crate::store::BlobBegin::Created);
+        put(&s, 7, 1, 3, Some(b"again"), Q);
+        files(&s, 4, &[blob(4)], 7500, Q);
+        assert_eq!(files(&s, 4, &[], 9000, full).1, []);
+        assert_eq!(s.purge_expired_blobs(7001).unwrap(), [(g, blob(4))]);
     }
 }

@@ -741,8 +741,9 @@ export const api = {  settings: () => invoke<Settings>('get_settings'),
   /** `have` — программы, значок которых в заметке уже есть. */
   noteClip: (have: string[]) => invoke<{ line: Line | null; entry: string; local_only: boolean }>('note_clip', { have }),
   noteCopy: (text: string) => invoke<void>('note_copy', { text }),
-  /** Дописать строки в конец заметки; `id: null` — в новую. */
-  noteAddLines: (id: string | null, lines: Line[], folder: string) => invoke<void>('note_add_lines', { id, lines, folder }),
+  /** Дописать строки в конец заметки. Её нет — завести новую в папке `create`, null — не заводить. */
+  noteAddLines: (id: string | null, lines: Line[], create: string | null) =>
+    invoke<string | null>('note_add_lines', { id, lines, create }),
   noteAttach: (source: FileSource, confirmed: boolean) =>
     invoke<{ lines: Line[]; ask: AttachAsk | null }>('note_attach', { source, confirmed }),
   /** Системное окно выбора; пусто — передумали. */

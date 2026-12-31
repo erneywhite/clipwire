@@ -21,7 +21,7 @@
   import NoteBar from './NoteBar.svelte'
   import { dueLong, dueShort, isLate, repeatLabel, type Due } from './due'
   import { pastesFiles } from './files'
-  import { NOTE_ROOM, noteSize, type Line } from './lines'
+  import { isBlank, NOTE_ROOM, noteSize, type Line } from './lines'
   import { inline } from './md'
   import {
     acceptDue,
@@ -115,13 +115,17 @@
   // Дописывает правку при закрытии. Файл мог ещё копироваться, и тогда он
   // уходит в конец заметки уже без редактора.
   let closing: Promise<void> | undefined
-  async function insertLate(line: Line | Line[]) {
-    await closing
-    try {
-      await api.noteAddLines(sync?.id ?? null, [line].flat(), into)
-    } catch (e) {
-      onsay?.(String(e))
-    }
+  // Пустую заметку закрытие убирает само, и для файла нужна новая. Заметку с
+  // текстом мог удалить только человек, возвращать её незачем.
+  let blank = false
+  let lateId: string | null = null
+  function insertLate(line: Line | Line[]) {
+    // По очереди: иначе каждый файл завёл бы свою заметку.
+    closing = closing!.then(async () => {
+      const id: string | null = lateId ?? sync?.id ?? null
+      const create = blank || id === null ? into : null
+      lateId = await api.noteAddLines(id, [line].flat(), create)
+    }).catch((e) => onsay?.(String(e)))
   }
 
   /** Правка не помещается в заметку. Убавлять можно и сверх предела. */
@@ -379,7 +383,7 @@
         const node = pickedFile(v.state)
         // Иероглифы и буквы с ударением браузер вписывает в страницу сам: место
         // им нужно до начала ввода.
-        if (node && (e.key === 'Process' || e.key === 'Dead' || e.keyCode === 229)) {
+        if (node && (e.key === 'Process' || e.key === 'Dead' || (e.keyCode === 229 && e.key.length === 1))) {
           v.dispatch(lineAfterFile(v.state))
           return false
         }
@@ -425,6 +429,7 @@
     return () => {
       clearInterval(clock)
       if (picker) void unmount(picker)
+      blank = isBlank(toLines(v.state.doc))
       closing = s.close()
       v.destroy()
     }
@@ -456,7 +461,7 @@
 
   function insert(line: Line | Line[]) {
     asking = null
-    if (closing) return void insertLate(line)
+    if (closing) return insertLate(line)
     if (!view) return
     view.dispatch(addClip(view.state, line))
     view.focus()
