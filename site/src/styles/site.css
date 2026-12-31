@@ -1282,6 +1282,34 @@ kbd.down {
   width: 14px;
   height: 14px;
 }
+.note-dirs {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-bottom: var(--space-2);
+  font-size: var(--text-s);
+  color: var(--c-muted);
+}
+.note-dirs span {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: var(--radius-s);
+  white-space: nowrap;
+}
+.note-dirs .on {
+  color: var(--c-text);
+  background: var(--c-page);
+}
+.note-dirs i {
+  font: var(--text-xs) var(--font-mono);
+}
+.note-dirs .ic {
+  width: 14px;
+  height: 14px;
+  margin-left: var(--space-1);
+}
 .notes-body {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
@@ -1414,8 +1442,9 @@ kbd.down {
 }
 .note-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 14px;
+  gap: 6px 14px;
   padding-bottom: var(--space-2);
   border-bottom: 1px solid var(--c-border-soft);
   color: var(--c-muted);
@@ -1457,7 +1486,86 @@ kbd.down {
 .due-grid {
   margin-top: var(--space-8);
 }
-.due-grid + .notes-limit {
+/* файлы и картинки: текст слева, заметка справа, зеркально датам */
+.nf-grid {
+  margin-top: var(--space-8);
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+}
+.nf-stage {
+  padding-top: 26px;
+  min-width: 0;
+}
+.nf-pics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: var(--space-2) 0;
+}
+.nf-pic {
+  height: 100px;
+  border: 1px solid #dcd8ce;
+  border-radius: var(--radius-s);
+  background: #f4f2ed;
+}
+.nf-pic svg {
+  display: block;
+  height: 100%;
+  fill: none;
+  stroke: #1d1f23;
+  stroke-width: 2.4;
+}
+.nf-pic .thin {
+  stroke-width: 1.1;
+}
+.nf-pic .dim {
+  stroke: #7a766c;
+  stroke-width: 0.9;
+}
+.nf-file {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  min-height: 56px;
+  margin-top: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-m);
+  background: var(--c-page);
+}
+.nf-file > .ic {
+  width: 18px;
+  height: 18px;
+  color: var(--c-muted);
+}
+.nf-text {
+  position: relative;
+  min-width: 0;
+}
+.nf-text b,
+.nf-text small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nf-text b {
+  font-weight: 500;
+}
+.nf-text small {
+  font: var(--text-xs) / 1.5 var(--font-mono);
+  color: var(--c-muted);
+}
+.nf-line {
+  position: absolute;
+  inset: auto 0 -5px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--c-wire);
+  transform: scaleX(0);
+  transform-origin: left center;
+}
+.nf-grid + .notes-limit {
   margin-top: var(--space-7);
 }
 .due-h {
@@ -2619,6 +2727,7 @@ button.log-res[aria-expanded='true'] .log-arrow {
   .how-grid,
   .server-grid,
   .local-grid,
+  .nf-grid,
   .faq-grid,
   .ai-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -2628,6 +2737,9 @@ button.log-res[aria-expanded='true'] .log-arrow {
   }
   .local-grid > :last-child {
     order: -1;
+  }
+  .nf-grid > :last-child {
+    order: 0;
   }
   .how-steps {
     display: none;
