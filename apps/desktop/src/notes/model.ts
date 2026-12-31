@@ -284,9 +284,10 @@ export function lineAfterFile(state: EditorState, text = ''): Transaction {
   return text ? tr.insertText(text) : tr
 }
 
-/** Убрать строку файла. Соседний файл не выбирается: следующий Backspace стёр бы и его. */
+/** Убрать строку файла. Вместо выбранного соседний не выбирается: следующий Backspace стёр бы и его. */
 export function removeFile(state: EditorState, pos: number): Transaction {
   const tr = state.tr.delete(pos, pos + state.doc.nodeAt(pos)!.nodeSize)
+  if (!pickedFile(state) || state.selection.from !== pos) return tr
   const s = tr.selection
   return s instanceof NodeSelection && s.node.type === file ? openLine(tr, pos) : tr.scrollIntoView()
 }
@@ -668,8 +669,8 @@ export function createState(lines: Line[], labels: Labels): EditorState {
         // То же удаление другими клавишами macOS (macBaseKeymap).
         'Alt-Backspace': keepClip(-1),
         'Alt-Delete': keepClip(1),
-        'Alt-d': keepClip(1),
         ...(baseKeymap['Ctrl-h'] && {
+          'Alt-d': keepClip(1),
           'Ctrl-h': keepClip(-1),
           'Ctrl-d': keepClip(1),
           'Ctrl-Alt-Backspace': keepClip(1),

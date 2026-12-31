@@ -393,7 +393,20 @@ impl NoteFiles {
             blob,
             blob_size: size,
         };
+        // Файл вырезали из заметки: оригинал лежит здесь же и через неделю
+        // удалится, вместо копии он не годится.
+        if self.is_inside(path) {
+            return Ok(self.attached(f, "", 0));
+        }
         Ok(self.attached(f, &path.to_string_lossy(), modified_ms))
+    }
+
+    fn is_inside(&self, path: &Path) -> bool {
+        // Путь из буфера мог прийти в другом виде: регистр, короткие имена.
+        match (path.canonicalize(), self.dir.canonicalize()) {
+            (Ok(p), Ok(d)) => p.starts_with(d),
+            _ => false,
+        }
     }
 
     /// Картинка из буфера. Блокирующая.
@@ -901,6 +914,21 @@ mod tests {
         notes.files.mark_sent(&f, SERVER_PLACE.into());
         std::fs::write(&src, b"1000").unwrap();
         assert_eq!(notes.files.local(&f), None);
+    }
+
+    /// Вырезанный из заметки и вставленный снова файл своей копии не теряет.
+    #[test]
+    fn cut_and_pasted_file_keeps_its_copy() {
+        let (_t, notes) = setup("cut");
+        let old = notes
+            .files
+            .attach_png(&crate::image::encode_png(1, 1, &[0; 4]).unwrap(), "к.png")
+            .unwrap();
+        let path = notes.files.local(&old).unwrap();
+        let new = notes.files.attach(&path, None).unwrap();
+        notes.files.mark_sent(&new, SERVER_PLACE.into());
+        notes.files.discard(old.blob);
+        assert!(notes.files.local(&new).is_some());
     }
 
     /// Папка копируется целиком и собирается в архив того же размера.

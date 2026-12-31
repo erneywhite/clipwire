@@ -230,6 +230,7 @@ const en: Record<string, string> = {
   'Сохранить как…': 'Save as…',
   'Сохранено': 'Saved',
   'Убрать из заметки': 'Remove from note',
+  'Файла ещё нет на этом устройстве, вырезать его можно после скачивания': 'The file is not on this device yet; you can cut it once it is downloaded',
   'есть только на этом устройстве': 'only on this device',
   'только здесь: нужен сервер новее': 'only here: needs a newer server',
   'ждёт отправки': 'waiting to upload',

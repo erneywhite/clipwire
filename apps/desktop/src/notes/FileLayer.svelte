@@ -83,7 +83,7 @@
   /** Убрать строку с файлом. */
   function drop(which: (n: Node) => boolean) {
     const v = view()
-    if (!v) return
+    if (!v || v.isDestroyed) return
     let at = -1
     v.state.doc.forEach((n, pos) => void (n.attrs.file && which(n) && (at = pos)))
     if (at >= 0) v.dispatch(removeFile(v.state, at))
@@ -106,9 +106,11 @@
     api.noteFileCopy(f.blob).then(() => onsay?.(t('Скопировано')), fail)
   }
 
-  /** Вырезать. Строка уходит, только когда файл уже в буфере: его могло не быть на этом устройстве. */
+  /** Вырезать. Строка уходит, только когда файл уже в буфере. */
   export function cut({ attrs: { id, file } }: Node) {
     onerror('')
+    // Иначе карточка исчезла бы и буфер сменился бы через минуты, в конце скачивания.
+    if (states.get(file.blob)?.here === false) return onerror(t('Файла ещё нет на этом устройстве, вырезать его можно после скачивания'))
     api.noteFileCopy(file.blob).then(() => drop((n) => n.attrs.id === id), fail)
   }
 
