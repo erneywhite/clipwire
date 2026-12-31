@@ -70,7 +70,7 @@ const jsonLd = JSON.stringify({
       screenshot: Astro.site ? new URL('/img/preview.png', Astro.site).href : undefined,
       inLanguage: ['en', 'ru'],
       author: { '@type': 'Person', name: 'Erney White', url: 'https://github.com/erneywhite' },
-      featureList: t.how.steps.map((s) => s.title).concat(t.notes.title, t.notes.due.title, t.security.title, t.ai.title, t.local.title),
+      featureList: t.how.steps.map((s) => s.title).concat(t.notes.title, t.notes.due.title, t.notes.files.title, t.security.title, t.ai.title, t.local.title),
     },
     {
       '@type': 'WebSite',
@@ -413,6 +413,10 @@ const sceneData = JSON.stringify({
               <span class="on">{t.notes.tab}</span>
               <span class="notes-add"><Fragment set:html={svg('plus')} />{t.notes.add}</span>
             </div>
+            <div class="note-dirs">
+              {t.notes.folders.map(([name, n], i) => <span class:list={{ on: i === 0 }}>{name}<i>{n}</i></span>)}
+              <Fragment set:html={svg('plus')} />
+            </div>
             <div class="notes-body">
               <ul class="pw-list">
                 {t.notes.list.map((n, i) => (
@@ -433,6 +437,7 @@ const sceneData = JSON.stringify({
                   <Fragment set:html={svg('bold', 'ic bold-ic') + svg('code') + svg('link')} />
                   <span><Fragment set:html={svg('task')} />{t.notes.btnTask}</span>
                   <span><Fragment set:html={svg('clock')} />{t.notes.btnRemind}</span>
+                  <span><Fragment set:html={svg('file')} />{t.notes.btnFile}</span>
                 </div>
                 <NoteDoc t={t} side="a" />
                 <div class="note-foot">
@@ -500,6 +505,47 @@ const sceneData = JSON.stringify({
           <ul class="facts">
             {t.notes.due.facts.map((f) => <li>{f}</li>)}
           </ul>
+        </div>
+      </div>
+      <div class="local-grid nf-grid">
+        <div>
+          <h3 class="due-h">{t.notes.files.title}</h3>
+          <p class="sec-lead">{t.notes.files.lead}</p>
+          <ul class="facts">
+            {t.notes.files.facts.map((f) => <li>{f}</li>)}
+          </ul>
+        </div>
+        {/* Готовый кадр: картинки на месте, файлы ждут кнопки. */}
+        <div class="nf-stage" data-nf role="img" aria-label={t.notes.files.sceneLabel}>
+          <div class="dev notes-dev">
+            <span class="dev-label"><i class="dot" />{t.notes.files.dev}</span>
+            <div class="sticky">
+              <span class="sticky-bar"><Fragment set:html={svg('attach')} /><Fragment set:html={svg('x')} /></span>
+              <div class="note-doc">
+                <b class="note-h">{t.notes.files.note}</b>
+                <p>{t.notes.files.text}</p>
+                <div class="nf-pics">
+                  <span class="nf-pic">
+                    <svg data-nf-pic viewBox="0 0 150 100"><path d="M18 14h114v72H92M66 86H18z" /><path class="thin" d="M18 34h22v52M40 34h92M60 14v20M84 14v20M108 14v20M66 86a26 26 0 0 1 26-26v26" /><path class="dim" d="M18 6h114M18 3v6M132 3v6M142 14v72M139 14h6M139 86h6" /></svg>
+                  </span>
+                  <span class="nf-pic">
+                    <svg data-nf-pic viewBox="0 0 120 100"><path d="M10 88h100M14 56h92v32M14 56v32" /><path class="thin" d="M37 56v32M60 56v32M83 56v32M14 12h34v26H14zM31 12v26M62 12h38v30H62zM81 12v30M62 27h38" /><path class="dim" d="M62 48h38M62 45v6M100 45v6" /></svg>
+                  </span>
+                </div>
+                {t.notes.files.items.map((f, i) => (
+                  <div class="nf-file">
+                    <Fragment set:html={svg(f.icon)} />
+                    <span class="nf-text">
+                      <b>{f.name}</b>
+                      <small data-nf-meta={i === 0 ? '' : undefined} data-moving={i === 0 ? t.notes.files.moving : undefined}>{f.meta}</small>
+                      {i === 0 && <i class="nf-line" data-nf-line />}
+                    </span>
+                    <span class="cbtn" data-nf-get={i === 0 ? '' : undefined}>{t.notes.files.get}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
         </div>
       </div>
       <p class="ai-limit notes-limit">{t.notes.limit}</p>

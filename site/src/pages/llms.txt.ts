@@ -21,7 +21,8 @@ Clipwire is a free, open-source (AGPL-3.0) shared clipboard for desktop computer
 - File storage: server disk, S3-compatible storage or SFTP.
 - Works without a server as a local, encrypted clipboard history with retention up to "forever".
 - Paste window next to the mouse cursor with search, pins, previews and an image editor.
-- Notes (since 0.13.0): a tab in the paste window with tasks, light Markdown and copied text, shared by all devices in the group. Encrypted with the group key; work offline and without a server; syncing needs server 0.13.0 or newer (protocol clipwire/14). A note can be detached into a small window on top of the others. No images or files in notes yet. AI tools cannot see notes.
+- Notes (since 0.13.0): a tab in the paste window with tasks, light Markdown and copied text, shared by all devices in the group. Encrypted with the group key; work offline and without a server; syncing needs server 0.13.0 or newer (protocol clipwire/14). Notes can be sorted into folders. A note can be detached into a small window on top of the others. AI tools cannot see notes.
+- Files, folders and pictures in notes (since 0.15.0): pictures download to the other devices by themselves, files with a Download button. The note keeps its own encrypted copy without expiry. Needs server 0.15.0 or newer (protocol clipwire/15).
 - Dates and reminders in notes: a date is written in words inside a task ("tomorrow at 6pm", "every monday at 9"; English and Russian), tasks can repeat daily, weekly, monthly or yearly. A reminder window or a system notification appears on the devices when the time comes, with Done and Snooze in the window. Clipwire has to be running.
 - Exclusions by file extension, name, mask or size; honours .gitignore in copied folders; password managers excluded by default.
 - Can import history from Paste (macOS).

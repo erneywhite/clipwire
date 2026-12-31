@@ -175,6 +175,7 @@ const en = {
     tab: 'Notes',
     search: 'Search notes',
     add: 'New',
+    folders: [['All', 8], ['Work', 3], ['Home', 4]],
     sceneLabel:
       'Animation: a task typed into a note on work-pc appears in the same note on macbook, and a task checked on macbook gets checked on work-pc.',
     devA: 'work-pc · paste window',
@@ -195,6 +196,7 @@ const en = {
     status: 'saved · on the server',
     btnTask: 'Task',
     btnRemind: 'Remind',
+    btnFile: 'File',
     btnClip: 'From clipboard',
     facts: [
       'Ctrl+N opens a new note. A system-wide shortcut for any program is set under Keys.',
@@ -202,9 +204,32 @@ const en = {
       '“Add to note” in an entry’s menu puts copied text into a note. From there it can be pasted back into the previous window.',
       'A detached note stays in its own window on top of the others and is still there after a restart.',
       'If two devices changed a note while offline, the edits are merged line by line. When both changed the same line, both versions stay.',
-      'Notes are encrypted with the group key. The server sees only how many there are, their size and when they change. AI tools cannot see notes.',
+      'Notes can be sorted into folders. The row of folders sits under the tabs, and it is the same on every device.',
+      'Notes are encrypted with the group key. The server sees only how many there are, their size and when they change.',
+      'AI tools cannot see notes, even when you let them into the clipboard history.',
     ],
-    limit: 'Notes hold text only, no images or files yet. Syncing them needs server 0.13.0 or newer; with an older one they stay on the device.',
+    limit: 'Syncing notes needs server 0.13.0 or newer, files in them need 0.15.0. With an older server they stay on the device where you added them.',
+    files: {
+      title: 'Files and pictures in notes',
+      lead: 'Paste a file, a folder or a picture with Ctrl+V, and it stays in the note next to the text. Pictures download to your other computers by themselves, files wait for the Download button.',
+      sceneLabel:
+        'Animation: pictures in a note appear on macbook by themselves, and a PDF file downloads after a click on Download.',
+      dev: 'macbook · note',
+      note: 'Kitchen',
+      text: 'Measured on Saturday, the window is 140 cm.',
+      items: [
+        { icon: 'file', name: 'estimate.pdf', meta: 'PDF · 3.2 MB' },
+        { icon: 'folder', name: 'Tile options', meta: 'folder · 18 MB' },
+      ],
+      moving: '1.9 MB of 3.2 MB',
+      get: 'Download',
+      facts: [
+        'You can also use the File button, add an entry from the history or drop a file onto a detached note.',
+        'A click opens a picture in full and a file in its own program. Programs and scripts are never run from a note.',
+        'The note keeps its own copy, so the original can be edited, moved or deleted.',
+        'Files are encrypted like everything else and do not expire. On the server they share space with pins, 2 GiB by default.',
+      ],
+    },
     due: {
       title: 'Dates and reminders',
       lead: 'Write the date in words right in the task: “tomorrow at 6pm”, “in 2 hours”, “every monday at 9”. Clipwire underlines the phrase and shows the exact date, and Tab sets it.',
@@ -446,7 +471,7 @@ const en = {
       },
       {
         q: 'Does Clipwire have notes?',
-        a: 'Yes, since version 0.13.0. Notes live in the third tab of the paste window: text, tasks with checkboxes, light Markdown and copied text. They are the same on every device in the group, are encrypted with the group key and also work offline and without a server. Syncing needs server 0.13.0 or newer. There are no images or files in notes yet, and AI tools cannot see them.',
+        a: 'Yes, since version 0.13.0. Notes live in the third tab of the paste window: text, tasks with checkboxes, light Markdown, copied text and, since 0.15.0, files, folders and pictures. Notes can be sorted into folders. They are the same on every device in the group, are encrypted with the group key and also work offline and without a server. Syncing needs server 0.13.0 or newer, and 0.15.0 for files. AI tools cannot see notes.',
       },
       {
         q: 'Can Clipwire remind me about a task?',
@@ -641,6 +666,7 @@ const ru: Strings = {
     tab: 'Заметки',
     search: 'Найти в заметках',
     add: 'Новая',
+    folders: [['Все', 8], ['Работа', 3], ['Дом', 4]],
     sceneLabel:
       'Анимация: пункт, набранный в заметке на work-pc, появляется в той же заметке на macbook, а пункт, отмеченный на macbook, отмечается и на work-pc.',
     devA: 'work-pc · окно вставки',
@@ -660,6 +686,7 @@ const ru: Strings = {
     status: 'сохранено · есть на сервере',
     btnTask: 'Пункт',
     btnRemind: 'Напомнить',
+    btnFile: 'Файл',
     btnClip: 'Из буфера',
     facts: [
       'Ctrl+N открывает новую заметку. Сочетание, которое сработает из любой программы, назначается в «Клавишах».',
@@ -667,9 +694,32 @@ const ru: Strings = {
       '«В заметку» в меню записи добавляет скопированный текст. Из заметки его можно вставить обратно в прежнее окно.',
       'Откреплённая заметка висит в своём окне поверх остальных и остаётся там после перезапуска.',
       'Если заметку поменяли на двух устройствах без связи, правки соединяются построчно. Когда изменена одна и та же строка, остаются оба варианта.',
-      'Заметки зашифрованы ключом группы. Сервер видит их число, размер и время правок, а ИИ-инструменты не видят заметок совсем.',
+      'Заметки можно разложить по папкам. Строка папок стоит под вкладками и одинакова на всех устройствах.',
+      'Заметки зашифрованы ключом группы. Сервер видит только их число, размер и время правок.',
+      'ИИ-инструменты заметок не видят, даже если ты пустил их в историю буфера.',
     ],
-    limit: 'В заметках пока только текст, без картинок и файлов. Для синхронизации нужен сервер 0.13.0 или новее, со старым заметки остаются на устройстве.',
+    limit: 'Для синхронизации заметок нужен сервер 0.13.0 или новее, для файлов в них 0.15.0. Со старым сервером они остаются на том устройстве, где добавлены.',
+    files: {
+      title: 'Файлы и картинки в заметках',
+      lead: 'Вставь файл, папку или картинку через Ctrl+V, и они останутся в заметке рядом с текстом. Картинки сами скачиваются на остальные компьютеры, файлы ждут кнопки «Скачать».',
+      sceneLabel:
+        'Анимация: картинки в заметке сами появляются на macbook, а файл PDF скачивается после нажатия на «Скачать».',
+      dev: 'macbook · заметка',
+      note: 'Кухня',
+      text: 'Замеры сняты в субботу, окно 140 см.',
+      items: [
+        { icon: 'file', name: 'смета.pdf', meta: 'PDF · 3,2 МБ' },
+        { icon: 'folder', name: 'Варианты плитки', meta: 'папка · 18 МБ' },
+      ],
+      moving: '1,9 МБ из 3,2 МБ',
+      get: 'Скачать',
+      facts: [
+        'Ещё файл можно выбрать кнопкой «Файл», добавить из истории или перетащить в откреплённую заметку.',
+        'По щелчку картинка открывается целиком, а файл в своей программе. Программы и скрипты из заметки не запускаются.',
+        'В заметке лежит своя копия, поэтому оригинал можно править, переносить и удалять.',
+        'Файлы зашифрованы, как и всё остальное, и хранятся без срока. На сервере они делят место с закрепами, по умолчанию 2 ГиБ.',
+      ],
+    },
     due: {
       title: 'Даты и напоминания',
       lead: 'Напиши срок словами прямо в пункте: «завтра в 18», «через 2 часа», «каждый понедельник в 9». Clipwire подчеркнёт эти слова и покажет точную дату, Tab её поставит.',
@@ -910,7 +960,7 @@ const ru: Strings = {
       },
       {
         q: 'Есть ли в Clipwire заметки?',
-        a: 'Да, с версии 0.13.0. Они в третьей вкладке окна вставки: текст, пункты с галками, лёгкий Markdown и вставки из буфера. Заметки одинаковы на всех устройствах группы, зашифрованы её ключом и работают без связи и без сервера. Для синхронизации нужен сервер 0.13.0 или новее. Картинок и файлов в заметках пока нет, ИИ-инструменты заметок не видят.',
+        a: 'Да, с версии 0.13.0. Они в третьей вкладке окна вставки: текст, пункты с галками, лёгкий Markdown, вставки из буфера, а с версии 0.15.0 ещё файлы, папки и картинки. Заметки можно разложить по папкам. Они одинаковы на всех устройствах группы, зашифрованы её ключом и работают без связи и без сервера. Для синхронизации нужен сервер 0.13.0 или новее, для файлов 0.15.0. ИИ-инструменты заметок не видят.',
       },
       {
         q: 'Может ли Clipwire напомнить о деле?',

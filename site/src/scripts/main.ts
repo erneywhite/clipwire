@@ -825,6 +825,39 @@ function dueScene(still: boolean) {
   });
 }
 
+// Файлы в заметке: картинки приходят сами, файл скачивается по кнопке.
+function noteFilesScene(still: boolean) {
+  const root = $('[data-nf]');
+  const pics = $$('[data-nf-pic]', root);
+  const [meta, line, get] = ['meta', 'line', 'get'].map((k) => $(`[data-nf-${k}]`, root));
+  const full = meta.dataset.full ?? (meta.dataset.full = meta.textContent!);
+  const reset = () => {
+    meta.textContent = full;
+    get.classList.remove('pressed');
+  };
+  reset();
+  // Готовый кадр из разметки: картинки на месте, файл ждёт кнопки.
+  if (still) return;
+
+  gsap.set(pics, { autoAlpha: 0 });
+  const tl = gsap.timeline({ repeat: -1, paused: true, defaults: { ease: 'power2.out' }, onRepeat: reset });
+  tl.to(pics, { autoAlpha: 1, duration: 0.4, stagger: 0.5 }, 0.8)
+    .call(() => get.classList.add('pressed'), undefined, '+=1.4')
+    .to(get, { autoAlpha: 0, duration: 0.2 }, '+=0.25')
+    .call(() => (meta.textContent = meta.dataset.moving!))
+    .fromTo(line, { scaleX: 0 }, { scaleX: 0.6, duration: 0.9, ease: 'none' })
+    .to(line, { scaleX: 1, duration: 0.6, ease: 'none' }, '+=0.25')
+    .call(() => (meta.textContent = full))
+    .to(line, { autoAlpha: 0, duration: 0.25 })
+    .to({}, { duration: 4 });
+  ScrollTrigger.create({
+    trigger: root,
+    start: 'top 85%',
+    end: 'bottom 10%',
+    onToggle: (s) => (s.isActive ? tl.play() : tl.pause()),
+  });
+}
+
 // ИИ-инструменты: агент спрашивает, человек разрешает, Clipwire отдаёт только разрешённое.
 // Один таймлайн по кругу; работает, пока блок на экране.
 function aiScene(still: boolean) {
@@ -1183,6 +1216,7 @@ mm.add(
       cryptTimeline(false, true);
       notesScene(!wide, true);
       dueScene(true);
+      noteFilesScene(true);
       aiScene(true);
       return;
     }
@@ -1210,6 +1244,7 @@ mm.add(
     localScene();
     notesScene(!wide, false);
     dueScene(false);
+    noteFilesScene(false);
     aiScene(false);
     gsap.from('[data-code] .cl', {
       autoAlpha: 0,
