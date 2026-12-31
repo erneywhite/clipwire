@@ -339,7 +339,8 @@ kept encrypted in the group storage with no expiry, and on the server they share
 
 Before the group key changes, Clipwire downloads the note files this device does not have and uploads
 them to the new group. It downloads them before you disconnect a device from the group too. If some
-cannot be downloaded, it lists them and asks whether to go on.
+cannot be downloaded, it lists them and asks whether to go on. Change the key from a device running 0.15.0
+or later: older versions do not know about note files, and those kept only on the server would be lost.
 
 If two devices change the same note while offline, the changes are merged line by line. When both
 changed the same line, both versions stay, the second one marked with its device.
@@ -968,7 +969,7 @@ everything works through the relay, only slightly slower.
 GitHub Actions builds the image: `ghcr.io/erneywhite/clipwire-server:latest` (the latest `main`)
 and `:X.Y.Z` for releases. The image is rebuilt every Monday so base-image updates reach the
 server even without new commits. `latest` follows `main`, so for a server you rely on, pin the
-version number: `ghcr.io/erneywhite/clipwire-server:0.14.0`.
+version number: `ghcr.io/erneywhite/clipwire-server:0.15.0`.
 
 **Through a Docker control panel or plain `docker compose`:**
 
