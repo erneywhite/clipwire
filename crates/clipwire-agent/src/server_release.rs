@@ -11,11 +11,11 @@
 use crate::i18n::tr;
 use clipwire_core::proto::version_older;
 
-pub const VERSION: &str = "0.13.0";
+pub const VERSION: &str = "0.15.0";
 
 /// Зачем обновлять. Перевод — в `i18n_en.rs`.
 pub fn reason() -> &'static str {
-    tr("заметки, общие для всех устройств группы")
+    tr("заметки, файлы и картинки в них")
 }
 
 /// Стоит ли обновить сервер версии `server`. Сервер без версии (старше 0.4.0)

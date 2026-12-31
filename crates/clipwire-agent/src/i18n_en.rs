@@ -161,8 +161,8 @@ pub static EN: &[(&str, &str)] = &[
     ),
     // server_release.rs
     (
-        "заметки, общие для всех устройств группы",
-        "notes shared by all devices in the group",
+        "заметки, файлы и картинки в них",
+        "notes, with files and pictures in them",
     ),
     ("Неизвестный способ входа", "Unknown sign-in method"),
     (

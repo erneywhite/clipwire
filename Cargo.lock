@@ -987,7 +987,7 @@ dependencies = [
 
 [[package]]
 name = "clipwire-agent"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -1037,7 +1037,7 @@ dependencies = [
 
 [[package]]
 name = "clipwire-core"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "chacha20poly1305",
  "curve25519-dalek",
@@ -1056,7 +1056,7 @@ dependencies = [
 
 [[package]]
 name = "clipwire-desktop"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -1099,7 +1099,7 @@ dependencies = [
 
 [[package]]
 name = "clipwire-server"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "clipwire-core",
