@@ -407,6 +407,20 @@ impl Notes {
             .filter(|(_, n)| !old.is_empty() && n == old)
             .map(|(id, _)| id)
             .collect();
+        if new.is_empty() {
+            // Отметку об убранной папке сервер хранит 90 дней. Устройство, не
+            // бывшее на связи дольше, пришлёт папку снова, и заметки со старой
+            // ссылкой опять оказались бы в ней.
+            let inside: Vec<(NoteId, Rec)> = (b.notes.iter())
+                .filter(|(_, r)| !r.mine.deleted)
+                .filter(|(_, r)| r.mine.folder().is_some_and(|f| ids.contains(&f)))
+                .map(|(id, r)| (*id, r.clone()))
+                .collect();
+            for (id, mut rec) in inside {
+                rec.mine.set_folder(None);
+                self.commit(&mut b, id, rec)?;
+            }
+        }
         for id in ids {
             let Some(mut rec) = b.notes.get(&id).cloned() else {
                 continue;
@@ -990,6 +1004,39 @@ mod tests {
         assert_eq!(n.folders().len(), 2);
         let long = n.create_folder(&"я".repeat(200)).unwrap();
         assert_eq!(long.chars().count(), MAX_FOLDER_CHARS);
+    }
+
+    /// Папку убрали, пока другое устройство не было на связи больше 90 дней:
+    /// сервер отметку уже вычистил, и папка приходит оттуда снова, но пустой.
+    #[test]
+    fn removed_folder_does_not_take_notes_back() {
+        let d = Tmp::new();
+        let n = Notes::open(&d.0).unwrap();
+        let a = n.create_in("Дом", vec![line(1, "a")]).unwrap();
+        let b = n.create_in("Работа", vec![line(1, "b")]).unwrap();
+        let (id, folder) = {
+            let book = n.lock();
+            let mut all = book.notes.iter();
+            let (id, r) = all
+                .find(|(_, r)| r.mine.folder_name().as_deref() == Some("Дом"))
+                .unwrap();
+            (*id, r.mine.clone())
+        };
+        n.remove_folder("Дом").unwrap();
+        let now = n.get(&a.id).unwrap();
+        assert_eq!((now.note.folder(), now.note.at_ms), (None, a.note.at_ms));
+        assert_eq!(n.get(&b.id).unwrap().folder, "Работа");
+
+        n.lock().notes.remove(&id);
+        n.broadcast(incoming(id, 5, folder));
+        let one = |name: &str, c| (name.to_string(), c);
+        assert_eq!(n.folders(), [one("Дом", 0), one("Работа", 1), one("", 1)]);
+
+        // Правка текста с того устройства ссылку на папку не возвращает.
+        let (seen, mut late) = (a.note.clone(), a.note.clone());
+        late.lines = vec![line(1, "a2")];
+        let m = merge(Some(&seen), &now.note, &late).unwrap();
+        assert_eq!((m.folder(), m.lines[0].text.as_str()), (None, "a2"));
     }
 
     /// Папка уходит в группу записью об удалённой заметке, а сервер такие

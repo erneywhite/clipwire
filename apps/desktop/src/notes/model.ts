@@ -73,6 +73,9 @@ export function toDoc(lines: Line[]): Node {
   return schema.node('doc', null, (lines.length ? lines : [newLine(KIND.text, '')]).map(toNode))
 }
 
+/** В заметке из одних файлов курсору негде встать, и он выбрал бы файл. */
+const onlyFiles = (lines: Line[]) => lines.length > 0 && lines.every((l) => l.file)
+
 function toLine(n: Node): Line {
   const { id, ext, conflict, done, due, snooze } = n.attrs
   const kind = n.type === task ? KIND.task : n.type === clip ? KIND.clip : n.type === file ? KIND.file : n.attrs.kind
@@ -281,6 +284,13 @@ export function lineAfterFile(state: EditorState, text = ''): Transaction {
   return text ? tr.insertText(text) : tr
 }
 
+/** Убрать строку файла. Соседний файл не выбирается: следующий Backspace стёр бы и его. */
+export function removeFile(state: EditorState, pos: number): Transaction {
+  const tr = state.tr.delete(pos, pos + state.doc.nodeAt(pos)!.nodeSize)
+  const s = tr.selection
+  return s instanceof NodeSelection && s.node.type === file ? openLine(tr, pos) : tr.scrollIntoView()
+}
+
 /** Под последним блоком нет строки, куда встать курсору: завести её. */
 export const lineBelow: Command = (state, dispatch) => {
   if (!isBlock(state.doc.lastChild!)) return false
@@ -319,6 +329,10 @@ const keepClip =
   (dir: -1 | 1): Command =>
   (state, dispatch) => {
     const { $from, empty } = state.selection
+    if (pickedFile(state)) {
+      dispatch?.(removeFile(state, $from.pos))
+      return true
+    }
     const n = $from.parent
     if (!empty || $from.parentOffset !== (dir < 0 ? 0 : n.content.size)) return false
     const edge = dir < 0 ? $from.before() : $from.after()
@@ -600,7 +614,10 @@ export function addClip(state: EditorState, l: Line | Line[]): Transaction {
  * курсор и отмена своих правок остаются на месте.
  */
 export function replaceDoc(state: EditorState, lines: Line[]): Transaction | null {
-  const doc = toDoc(lines)
+  // Строка, которую под файлами завёл createState: в самой заметке её нет.
+  const last = state.doc.lastChild!
+  const room = onlyFiles(lines) && last.type === line && !last.content.size
+  const doc = toDoc(room ? [...lines, toLine(last)] : lines)
   const next = doc.content
   // Сначала срок, галка и метки: замена всей строки увела бы из неё курсор и
   // стёрла бы отмену набранного.
@@ -625,7 +642,8 @@ export function replaceDoc(state: EditorState, lines: Line[]): Transaction | nul
 }
 
 export function createState(lines: Line[], labels: Labels): EditorState {
-  const doc = toDoc(lines)
+  // Пустая строка под файлами сохранится только вместе с правкой.
+  const doc = toDoc(onlyFiles(lines) ? [...lines, newLine(KIND.text, '')] : lines)
   return EditorState.create({
     doc,
     // Не atEnd: у заметки, которая кончается файлом, он выбрал бы файл, и

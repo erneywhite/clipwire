@@ -330,6 +330,7 @@ Paste a file, folder or picture into a note with Ctrl+V, pick it with the **File
 the history, or drop it onto a detached note. A picture shows as a thumbnail and a click opens it in
 full; a file opens in its own program. Clipwire does not run programs and scripts from a note, it
 shows them in their folder. The right-click menu has the rest: copy, save as, show in folder, remove.
+Ctrl+C and Ctrl+X on a selected card copy or cut the file itself.
 
 The note keeps a copy made when you attached the file, so you can edit, move or delete the original.
 Pictures up to 64 MB download to every device in the group by themselves; files have a **Download**
@@ -637,7 +638,8 @@ Open **Sync → File storage** (the card appears only when the device is in a gr
   "keep as is".
 - If the storage is unreachable, the file goes through the Clipwire server and a warning appears.
 - Devices delete old files themselves, at most once an hour, by the retention period and by the
-  storage's own clock. For S3 it is worth adding the same lifecycle rule to the bucket.
+  storage's own clock. Do not add a lifecycle rule to the S3 bucket: it would also delete the
+  files of pins and notes, which are kept with no time limit.
 - If a device is removed from the group, or some devices have no card when the key changes, they
   still hold access to the storage. Clipwire then asks you to rotate the S3 key or the SSH
   password and key.
