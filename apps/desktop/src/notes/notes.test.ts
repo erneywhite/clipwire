@@ -7,7 +7,7 @@ import { AllSelection, NodeSelection, TextSelection, type Command, type EditorSt
 import { KIND, newLine, NOTE_ROOM, noteSize, sameLines, type Line } from './lines.ts'
 import { card, pastesFiles, thumbWidth, type NoteFile } from './files.ts'
 import { inline, parse, plain, serialize } from './md.ts'
-import { addClip, copyText, createState, format, lineAfterFile, type Mark, pasteText, pickedFile, replaceDoc, setDue, suggestion, toLines, toggleTask, typeBox } from './model.ts'
+import { addClip, copyText, createState, format, lineAfterFile, type Mark, pasteText, pickedFile, removeFile, replaceDoc, setDue, suggestion, toLines, toggleTask, typeBox } from './model.ts'
 import { NoteSync, type Note, type NoteView } from './sync.ts'
 
 const ln = (id: string, text: string, kind: number = KIND.text, done = false): Line => ({
@@ -393,6 +393,11 @@ const fl = (id: string, name: string): Line => ({ ...ln(id, name, KIND.file), ex
   x = key(x, 'Backspace')
   assert.ok(pickedFile(x) && x.doc.childCount === 1)
   assert.deepEqual(toLines(key(x, 'Delete').doc).map((l) => l.text), [''])
+  // Убирают не тот файл, что выбран: выбор и строки на месте.
+  x = open(fl('f', 'a.pdf'), ln('a', 'между'), fl('g', 'b.pdf'), ln('b', 'конец'))
+  x = x.apply(x.tr.setSelection(NodeSelection.create(x.doc, 0)))
+  x = x.apply(removeFile(x, x.doc.child(0).nodeSize + x.doc.child(1).nodeSize))
+  assert.deepEqual([toLines(x.doc).map((l) => l.text), pickedFile(x)?.attrs.text], [['a.pdf', 'между', 'конец'], 'a.pdf'])
   // Выбранный файл не заменяется ни вставкой, ни Enter.
   const on = files.apply(files.tr.setSelection(NodeSelection.create(files.doc, files.doc.child(0).nodeSize)))
   x = on.apply(pasteText(on, 'раз\nдва'))

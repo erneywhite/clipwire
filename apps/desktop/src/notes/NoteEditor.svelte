@@ -396,6 +396,8 @@
           return true
         }
         const node = pickedFile(v.state)
+        // AltGr на Windows приходит как Ctrl+Alt и набирает буквы: «ź», «č».
+        const mod = isMac ? e.metaKey : e.ctrlKey && !e.altKey
         // Иероглифы и буквы с ударением браузер вписывает в страницу сам: место
         // им нужно до начала ввода.
         if (node && (e.key === 'Process' || e.key === 'Dead' || (e.keyCode === 229 && e.key.length === 1))) {
@@ -404,8 +406,8 @@
         }
         if (node && !e.isComposing) {
           if (e.key === 'Enter') void files?.open(node.attrs.file)
-          else if ((isMac ? e.metaKey : e.ctrlKey) && e.code === 'KeyC') files?.copy(node.attrs.file)
-          else if ((isMac ? e.metaKey : e.ctrlKey) && e.code === 'KeyX') files?.cut(node)
+          else if (mod && e.code === 'KeyC') files?.copy(node.attrs.file)
+          else if (mod && e.code === 'KeyX') files?.cut(node)
           else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10'))
             files?.menuFor(node.attrs.file, v.nodeDOM(v.state.selection.from) as HTMLElement)
           else if (e.key !== 'Escape') return false

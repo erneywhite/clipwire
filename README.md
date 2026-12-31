@@ -337,6 +337,7 @@ Pictures up to 64 MB download to every device in the group by themselves; files 
 button. Clipwire asks before uploading a file larger than your automatic upload limit. Note files are
 kept encrypted in the group storage with no expiry, and on the server they share space with pins
 (`CLIPWIRE_PIN_BYTES`, 2 GiB by default). Devices keep a file removed from a note for another week.
+The same goes for a cut file: paste it within that week, after that the history entry no longer works.
 
 Before the group key changes, Clipwire downloads the note files this device does not have and uploads
 them to the new group. It downloads them before you disconnect a device from the group too. If some
@@ -971,7 +972,7 @@ everything works through the relay, only slightly slower.
 GitHub Actions builds the image: `ghcr.io/erneywhite/clipwire-server:latest` (the latest `main`)
 and `:X.Y.Z` for releases. The image is rebuilt every Monday so base-image updates reach the
 server even without new commits. `latest` follows `main`, so for a server you rely on, pin the
-version number: `ghcr.io/erneywhite/clipwire-server:0.15.0`.
+version number: `ghcr.io/erneywhite/clipwire-server:0.15.1`.
 
 **Through a Docker control panel or plain `docker compose`:**
 
